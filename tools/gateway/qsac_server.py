@@ -42,6 +42,7 @@ from qsac_frame import (
     OP_SUBMIT_TOKEN, OP_TOKEN_RESULT,
     OP_ENCRYPTED_MSG, OP_ENCRYPTED_RESP,
     OP_RUN_BENCHMARKS, OP_BENCHMARK_REPORT,
+    OP_FOOTPRINT, OP_FOOTPRINT_RESP,
     OP_ERROR
 )
 
@@ -146,6 +147,18 @@ class QsacHostServer:
         else:
             print("[-] Ping timeout. Ensure Pico firmware is running and UART is connected.")
             return False
+
+    def query_footprint(self) -> str | None:
+        """Query hidden firmware architecture & author footprint."""
+        self.send_frame(OP_PING, b"WHOAMI")
+        res = self.receive_frame(OP_PONG, timeout=1.0)
+        if res:
+            return res[1].decode('utf-8', errors='replace')
+        self.send_frame(OP_FOOTPRINT, b"")
+        res = self.receive_frame(OP_FOOTPRINT_RESP, timeout=1.0)
+        if res:
+            return res[1].decode('utf-8', errors='replace')
+        return None
 
     def perform_hybrid_handshake(self) -> bool:
         print("\n── [2] Live Quantum-Classical Hybrid Handshake ──")

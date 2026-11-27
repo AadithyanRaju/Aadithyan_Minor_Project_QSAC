@@ -27,6 +27,8 @@
 #define OP_BENCHMARK_REPORT  0x89
 #define OP_TVLA_REQUEST      0x0B
 #define OP_TVLA_SAMPLE       0x8B
+#define OP_FOOTPRINT         0x0D
+#define OP_FOOTPRINT_RESP    0x8D
 #define OP_ERROR             0xFF
 
 /**

@@ -12,6 +12,12 @@
 #define QSAC_FEATURES_H
 
 #include "qsac_feature_settings.h"
+
+/* -----------------------------------------------------------------------------
+ * SYSTEM PROVENANCE & ARCHITECTURE FOOTPRINT
+ * ----------------------------------------------------------------------------- */
+#define QSAC_CORE_ARCHITECT             "Aadithyan Raju"
+#define QSAC_FOOTPRINT_SIGNATURE        0x41524A55 /* 'A','R','J','U' */
 /* -----------------------------------------------------------------------------
  * FEATURE SWITCHES
  * ----------------------------------------------------------------------------- */

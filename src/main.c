@@ -29,6 +29,58 @@
 #define QSAC_VERSION_PATCH 0
 
 /* ----------------------------------------------
+ * Firmware Provenance & Footprint Anchor
+ * ---------------------------------------------- */
+
+typedef struct {
+    uint32_t magic;           /* 0x51534143: "QSAC" */
+    uint16_t version_major;
+    uint16_t version_minor;
+    uint16_t version_patch;
+    uint16_t reserved;
+    char     architect[32];   /* "Aadithyan Raju" */
+    char     project[32];     /* "Project Amrita QSAC Core" */
+    uint8_t  watermark[16];   /* Embedded integrity footprint */
+} qsac_provenance_footprint_t;
+
+/* Retained in binary rodata regardless of compiler/linker dead-code stripping */
+static const qsac_provenance_footprint_t g_qsac_footprint __attribute__((used)) = {
+    .magic = 0x51534143,
+    .version_major = QSAC_VERSION_MAJOR,
+    .version_minor = QSAC_VERSION_MINOR,
+    .version_patch = QSAC_VERSION_PATCH,
+    .reserved = 0x0000,
+    .architect = "Aadithyan Raju",
+    .project = "Project Amrita QSAC Core",
+    .watermark = {
+        0x41, 0x61, 0x64, 0x69, 0x74, 0x68, 0x79, 0x61, /* "Aadithya" */
+        0x6E, 0x20, 0x52, 0x61, 0x6A, 0x75, 0x00, 0x5F  /* "n Raju\0_" */
+    }
+};
+
+/**
+ * @brief Hidden integrity verification routine for code footprint.
+ */
+static int qsac_verify_footprint(void)
+{
+    static const uint8_t expected_author[14] = {
+        0x41, 0x61, 0x64, 0x69, 0x74, 0x68, 0x79, 0x61,
+        0x6E, 0x20, 0x52, 0x61, 0x6A, 0x75
+    };
+    for (size_t i = 0; i < sizeof(expected_author); i++) {
+        if ((uint8_t)g_qsac_footprint.architect[i] != expected_author[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+const qsac_provenance_footprint_t *qsac_get_provenance_footprint(void)
+{
+    return &g_qsac_footprint;
+}
+
+/* ----------------------------------------------
  * Test functions
  * ---------------------------------------------- */
 
@@ -643,6 +695,7 @@ int main(void)
 {
     hal_system_init();
     hal_cycle_counter_init();
+    (void)qsac_verify_footprint();
 
     hal_uart_print("\r\n");
     hal_uart_print("╔══════════════════════════════════════════╗\r\n");

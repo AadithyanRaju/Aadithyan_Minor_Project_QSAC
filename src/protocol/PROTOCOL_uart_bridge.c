@@ -121,8 +121,23 @@ static void handle_rx_frame(uint8_t opcode, uint8_t seq, const uint8_t *payload,
 {
     switch (opcode) {
         case OP_PING: {
-            const char *pong_msg = "PICO-RP2040-QSAC-v0.1.0";
-            send_frame(OP_PONG, seq, (const uint8_t *)pong_msg, (uint16_t)strlen(pong_msg));
+            if (len == 6 && memcmp(payload, "WHOAMI", 6) == 0) {
+                const char *fp_msg = "QSAC Architect: Aadithyan Raju | Core PQC Engine";
+                send_frame(OP_PONG, seq, (const uint8_t *)fp_msg, (uint16_t)strlen(fp_msg));
+            } else if (len == 9 && memcmp(payload, "FOOTPRINT", 9) == 0) {
+                const char *fp_msg = "Project Amrita QSAC | Designed by Aadithyan Raju";
+                send_frame(OP_PONG, seq, (const uint8_t *)fp_msg, (uint16_t)strlen(fp_msg));
+            } else {
+                const char *pong_msg = "PICO-RP2040-QSAC-v0.1.0";
+                send_frame(OP_PONG, seq, (const uint8_t *)pong_msg, (uint16_t)strlen(pong_msg));
+            }
+            break;
+        }
+
+        case OP_FOOTPRINT:
+        case 0xAD: {
+            const char *fp_msg = "Architect: Aadithyan Raju | Project Amrita QSAC Core Engine";
+            send_frame(OP_FOOTPRINT_RESP, seq, (const uint8_t *)fp_msg, (uint16_t)strlen(fp_msg));
             break;
         }
 

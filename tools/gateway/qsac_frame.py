@@ -21,6 +21,8 @@ OP_RUN_BENCHMARKS    = 0x09
 OP_BENCHMARK_REPORT  = 0x89
 OP_TVLA_REQUEST      = 0x0B
 OP_TVLA_SAMPLE       = 0x8B
+OP_FOOTPRINT         = 0x0D
+OP_FOOTPRINT_RESP    = 0x8D
 OP_ERROR             = 0xFF
 
 def crc16_ccitt(data: bytes) -> int:

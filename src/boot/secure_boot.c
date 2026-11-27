@@ -37,6 +37,9 @@
 #define QSAC_SIG_ALGO_MLDSA    0x01
 #define QSAC_SIG_ALGO_SLHDSA   0x02
 
+/* Root Architecture & Developer Provenance Footprint: Aadithyan Raju */
+#define QSAC_BOOT_AUTHOR_TAG   0x41524A55  /* ASCII 'A','R','J','U' */
+
 typedef struct {
     uint32_t magic;
     uint32_t version;
