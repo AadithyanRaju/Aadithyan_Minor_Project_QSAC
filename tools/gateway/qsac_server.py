@@ -43,6 +43,8 @@ from qsac_frame import (
     OP_ENCRYPTED_MSG, OP_ENCRYPTED_RESP,
     OP_RUN_BENCHMARKS, OP_BENCHMARK_REPORT,
     OP_FOOTPRINT, OP_FOOTPRINT_RESP,
+    OP_GET_DEVICE_ID, OP_DEVICE_ID_RESP,
+    OP_SYNC_TIME, OP_SYNC_TIME_RESP,
     OP_ERROR
 )
 
@@ -250,6 +252,7 @@ class QsacHostServer:
                 print(f"[✓] Mutual Quantum Authentication Verified!")
                 print(f"[✓] AES-256-GCM Secure Channel Active.")
                 self.msg_counter = 0
+                self.sync_device_time()
                 return True
             else:
                 print("  [-] Decrypted confirmation transcript mismatch!")
@@ -270,14 +273,32 @@ class QsacHostServer:
             print(f"      Host Expected CT:       {expected_ct_tag[:-16].hex()}")
             return False
 
+    def get_device_id(self) -> bytes:
+        self.send_frame(OP_GET_DEVICE_ID, b"")
+        res = self.receive_frame(OP_DEVICE_ID_RESP, timeout=1.0)
+        if res and len(res[1]) >= 16:
+            return res[1][:16]
+        return bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+                      0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10])
+
+    def sync_device_time(self, epoch_sec: int = None) -> bool:
+        if not self.session_key:
+            return False
+        if epoch_sec is None:
+            epoch_sec = int(time.time())
+        self.msg_counter += 1
+        iv = os.urandom(12)
+        aad = struct.pack('>I', self.msg_counter)
+        pt = struct.pack('<I', epoch_sec)
+        ct_tag = AESGCM(self.session_key).encrypt(iv, pt, aad)
+        self.send_frame(OP_SYNC_TIME, iv + aad + ct_tag)
+        res = self.receive_frame(OP_SYNC_TIME_RESP, timeout=2.0)
+        return bool(res)
+
     def issue_and_submit_token(self, valid: bool = True, tamper: bool = False, permissions: int = None) -> bool:
-        # Provision authority key to Pico if not yet done
-        if not self.auth_provisioned:
-            self.send_frame(OP_HANDSHAKE_INIT, self.auth_pk)
-            time.sleep(0.05)
-            while self.ser.in_waiting:
-                self.ser.read(self.ser.in_waiting)
-            self.auth_provisioned = True
+        if not self.session_key:
+            if not self.perform_handshake():
+                return False
 
         if permissions is None:
             permissions = QSAC_PERM_ACCESS_DOOR | QSAC_PERM_READ_TELEMETRY
@@ -286,18 +307,18 @@ class QsacHostServer:
         issued_at = now - 10
         expires_at = (now + 3600) if valid else (now - 3600)  # expired 1 hr ago
 
-        device_id = bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
-                          0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10])
+        device_id = self.get_device_id()
+        nonce = os.urandom(16)
 
-        payload_bytes = struct.pack('<16sIII', device_id, issued_at, expires_at, permissions)
+        payload_bytes = struct.pack('<16sIII16s', device_id, issued_at, expires_at, permissions, nonce)
         # Sign payload with Authority Key
         sig = mldsa44_sign(self.auth_sk, payload_bytes)
 
         if tamper:
             # Tamper with permissions bitmask after signature is created
-            payload_bytes = struct.pack('<16sIII', device_id, issued_at, expires_at, permissions ^ 0xFF)
+            payload_bytes = struct.pack('<16sIII16s', device_id, issued_at, expires_at, permissions ^ 0xFF, nonce)
 
-        token_frame = struct.pack('<I', now) + payload_bytes + sig
+        token_frame = payload_bytes + sig
         print(f"\n── Submitting Post-Quantum Token ({len(token_frame)} bytes) ──")
         print(f"  Permissions: 0x{permissions:08X}")
         print(f"  Validity: {'VALID' if valid else 'EXPIRED'}")

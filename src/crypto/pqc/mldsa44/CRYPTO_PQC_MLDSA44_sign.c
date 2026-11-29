@@ -31,7 +31,7 @@ static void polyvec_matrix_expand(polyvecl mat[DILITHIUM_K], const uint8_t rho[D
     }
 }
 
-int pqcrystals_dilithium2_ref_keypair(uint8_t *pk, uint8_t *sk) {
+int pqcrystals_dilithium2_ref_keypair_derand(uint8_t *pk, uint8_t *sk, const uint8_t *seed) {
     uint8_t seedbuf[2 * DILITHIUM_SEEDBYTES + DILITHIUM_CRHBYTES];
     uint8_t tr[DILITHIUM_TRBYTES];
     const uint8_t *rho, *rhoprime, *key;
@@ -42,11 +42,12 @@ int pqcrystals_dilithium2_ref_keypair(uint8_t *pk, uint8_t *sk) {
     polyveck *t1 = &dsa_ws.v_k[1];
     polyveck *t0 = &dsa_ws.v_k[2];
 
-    if (qsac_random_bytes(seedbuf, DILITHIUM_SEEDBYTES) != QSAC_OK) {
-        return -1;
-    }
-
-    shake256(seedbuf, 2 * DILITHIUM_SEEDBYTES + DILITHIUM_CRHBYTES, seedbuf, DILITHIUM_SEEDBYTES);
+    /* FIPS 204 Algorithm 6: H(xi || k || l) */
+    uint8_t inbuf[DILITHIUM_SEEDBYTES + 2];
+    memcpy(inbuf, seed, DILITHIUM_SEEDBYTES);
+    inbuf[DILITHIUM_SEEDBYTES] = DILITHIUM_K;
+    inbuf[DILITHIUM_SEEDBYTES + 1] = DILITHIUM_L;
+    shake256(seedbuf, 2 * DILITHIUM_SEEDBYTES + DILITHIUM_CRHBYTES, inbuf, sizeof(inbuf));
     rho = seedbuf;
     rhoprime = rho + DILITHIUM_SEEDBYTES;
     key = rhoprime + DILITHIUM_CRHBYTES;
@@ -74,11 +75,20 @@ int pqcrystals_dilithium2_ref_keypair(uint8_t *pk, uint8_t *sk) {
     return 0;
 }
 
-int pqcrystals_dilithium2_ref_signature(uint8_t *sig,
-                                        size_t *siglen,
-                                        const uint8_t *m,
-                                        size_t mlen,
-                                        const uint8_t *sk) {
+int pqcrystals_dilithium2_ref_keypair(uint8_t *pk, uint8_t *sk) {
+    uint8_t seed[DILITHIUM_SEEDBYTES];
+    if (qsac_random_bytes(seed, DILITHIUM_SEEDBYTES) != QSAC_OK) {
+        return -1;
+    }
+    return pqcrystals_dilithium2_ref_keypair_derand(pk, sk, seed);
+}
+
+int pqcrystals_dilithium2_ref_signature_derand(uint8_t *sig,
+                                               size_t *siglen,
+                                               const uint8_t *m,
+                                               size_t mlen,
+                                               const uint8_t *rnd,
+                                               const uint8_t *sk) {
     uint8_t seedbuf[2 * DILITHIUM_SEEDBYTES + DILITHIUM_TRBYTES + 2 * DILITHIUM_CRHBYTES];
     uint8_t *rho, *tr, *key, *mu, *rhoprime;
     uint16_t nonce = 0;
@@ -103,16 +113,20 @@ int pqcrystals_dilithium2_ref_signature(uint8_t *sig,
 
     unpack_sk(rho, tr, key, t0, s1, s2, sk);
 
-    // Compute mu = CRH(tr || msg)
+    static const uint8_t domsep[2] = {0x00, 0x00}; /* FIPS 204 pure ML-DSA, empty context */
+
+    // Compute mu = CRH(tr || 0x00 || 0x00 || msg)
     shake256_inc_init(&state);
     shake256_inc_absorb(&state, tr, DILITHIUM_TRBYTES);
+    shake256_inc_absorb(&state, domsep, sizeof(domsep));
     shake256_inc_absorb(&state, m, mlen);
     shake256_inc_finalize(&state);
     shake256_inc_squeeze(mu, DILITHIUM_CRHBYTES, &state);
 
-    // Compute rhoprime = CRH(key || mu)
+    // Compute rhoprime = CRH(key || rnd || mu)
     shake256_inc_init(&state);
     shake256_inc_absorb(&state, key, DILITHIUM_SEEDBYTES);
+    shake256_inc_absorb(&state, rnd, DILITHIUM_RNDBYTES);
     shake256_inc_absorb(&state, mu, DILITHIUM_CRHBYTES);
     shake256_inc_finalize(&state);
     shake256_inc_squeeze(rhoprime, DILITHIUM_CRHBYTES, &state);
@@ -187,6 +201,18 @@ rej:
     return 0;
 }
 
+int pqcrystals_dilithium2_ref_signature(uint8_t *sig,
+                                        size_t *siglen,
+                                        const uint8_t *m,
+                                        size_t mlen,
+                                        const uint8_t *sk) {
+    uint8_t rnd[DILITHIUM_RNDBYTES];
+    if (qsac_random_bytes(rnd, sizeof(rnd)) != QSAC_OK) {
+        return -1;
+    }
+    return pqcrystals_dilithium2_ref_signature_derand(sig, siglen, m, mlen, rnd, sk);
+}
+
 int pqcrystals_dilithium2_ref_verify(const uint8_t *sig,
                                      size_t siglen,
                                      const uint8_t *m,
@@ -218,10 +244,12 @@ int pqcrystals_dilithium2_ref_verify(const uint8_t *sig,
         return -1;
     }
 
-    // Compute mu = CRH(CRH(pk) || msg)
+    // Compute mu = CRH(CRH(pk) || 0x00 || 0x00 || msg)
+    static const uint8_t domsep[2] = {0x00, 0x00};
     shake256(mu, DILITHIUM_TRBYTES, pk, DILITHIUM_PUBLICKEYBYTES);
     shake256_inc_init(&state);
     shake256_inc_absorb(&state, mu, DILITHIUM_TRBYTES);
+    shake256_inc_absorb(&state, domsep, sizeof(domsep));
     shake256_inc_absorb(&state, m, mlen);
     shake256_inc_finalize(&state);
     shake256_inc_squeeze(mu, DILITHIUM_CRHBYTES, &state);

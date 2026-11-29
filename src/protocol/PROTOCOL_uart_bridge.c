@@ -104,6 +104,7 @@ void qsac_uart_bridge_init(void)
 {
     rx_state = RX_STATE_SYNC0;
     rx_payload_index = 0;
+    qsac_token_init_device_id();
     qsac_sm_init(&access_sm);
 }
 
@@ -115,6 +116,12 @@ static void bench_cb(const qsac_benchmark_record_t *rec) {
 static uint8_t g_tvla_seq_counter = 0;
 static void tvla_cb(const qsac_tvla_sample_t *sample) {
     send_frame(OP_TVLA_SAMPLE, g_tvla_seq_counter++, (const uint8_t *)sample, sizeof(*sample));
+    hal_delay_us(500);
+}
+
+static uint8_t g_decomp_seq_counter = 0;
+static void decomp_cb(const qsac_decomp_record_t *rec) {
+    send_frame(OP_DECOMPOSITION_RPT, g_decomp_seq_counter++, (const uint8_t *)rec, sizeof(*rec));
 }
 
 static void handle_rx_frame(uint8_t opcode, uint8_t seq, const uint8_t *payload, uint16_t len)
@@ -220,24 +227,26 @@ static void handle_rx_frame(uint8_t opcode, uint8_t seq, const uint8_t *payload,
         }
 
         case OP_SUBMIT_TOKEN: {
-            /* Payload: optional current_time (4B) + token payload (32B) + ML-DSA signature (2420B) */
-            uint32_t current_time;
-            const uint8_t *token_bytes;
-
-            if (len >= 4 + sizeof(qsac_access_token_t)) {
-                memcpy(&current_time, payload, 4);
-                token_bytes = payload + 4;
-            } else if (len >= sizeof(qsac_access_token_t)) {
-                token_bytes = payload;
-                const qsac_access_token_t *t = (const qsac_access_token_t *)token_bytes;
-                current_time = t->payload.issued_at + 5;
-            } else {
+            /* Gated on an established hybrid session and synced device clock.
+             * Never accept untrusted current_time from the incoming frame. */
+            if (!g_session_established) {
+                int32_t err = QSAC_ERR_INVALID_STATE;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            uint32_t current_time = qsac_token_get_clock();
+            if (current_time == 0) {
+                int32_t err = QSAC_ERR_INVALID_STATE;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            if (len < sizeof(qsac_access_token_t)) {
                 int32_t err = QSAC_ERR_INVALID_PARAM;
                 send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
                 return;
             }
 
-            memcpy(&incoming_token, token_bytes, sizeof(qsac_access_token_t));
+            memcpy(&incoming_token, payload, sizeof(qsac_access_token_t));
             uint32_t granted_perms = 0;
 
             qsac_status_t st = qsac_token_verify(&incoming_token, current_time, &granted_perms);
@@ -372,6 +381,130 @@ static void handle_rx_frame(uint8_t opcode, uint8_t seq, const uint8_t *payload,
             memset(&end_sample, 0, sizeof(end_sample));
             end_sample.sample_index = 0xFFFF;
             send_frame(OP_TVLA_SAMPLE, g_tvla_seq_counter++, (const uint8_t *)&end_sample, sizeof(end_sample));
+            break;
+        }
+
+        case OP_RUN_DECOMPOSITION: {
+            uint8_t strategy = (len >= 1) ? payload[0] : (uint8_t)QSAC_RNG_AUTO;
+            g_decomp_seq_counter = seq;
+            qsac_benchmarks_run_decomposition(strategy, decomp_cb);
+
+            qsac_decomp_record_t end_rec;
+            memset(&end_rec, 0, sizeof(end_rec));
+            strncpy(end_rec.name, "DECOMP_COMPLETE", sizeof(end_rec.name) - 1);
+            send_frame(OP_DECOMPOSITION_RPT, g_decomp_seq_counter++, (const uint8_t *)&end_rec, sizeof(end_rec));
+            break;
+        }
+
+        case OP_ENTROPY_CAPTURE: {
+            /* Payload: delay_loops (4B LE) + num_bytes (2B LE, max 2048) */
+            if (len < 6) {
+                int32_t err = QSAC_ERR_INVALID_PARAM;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            uint32_t delay_loops = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                                   ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+            uint16_t num_bytes = (uint16_t)payload[4] | ((uint16_t)payload[5] << 8);
+            if (num_bytes == 0 || num_bytes > 2048) {
+                num_bytes = 2048;
+            }
+            static uint8_t entropy_buf[4 + 2048];
+            uint64_t t0 = 0;
+            uint64_t t1 = 0;
+#if defined(QSAC_PLATFORM_PICO)
+            t0 = time_us_64();
+#endif
+            qsac_rosc_sample_raw(entropy_buf + 4, num_bytes, delay_loops);
+#if defined(QSAC_PLATFORM_PICO)
+            t1 = time_us_64();
+#endif
+            uint32_t elapsed_us = (uint32_t)(t1 - t0);
+            memcpy(entropy_buf, &elapsed_us, 4);
+            send_frame(OP_ENTROPY_DATA, seq, entropy_buf, (uint16_t)(4 + num_bytes));
+            break;
+        }
+
+        case OP_SET_RNG_STRATEGY: {
+            uint8_t strategy = (len >= 1) ? payload[0] : (uint8_t)QSAC_RNG_AUTO;
+            int32_t st = (int32_t)qsac_set_rng_strategy((qsac_rng_strategy_t)strategy);
+            uint8_t resp[5];
+            memcpy(resp, &st, 4);
+            resp[4] = (uint8_t)qsac_get_rng_strategy();
+            send_frame(OP_SET_RNG_RESP, seq, resp, sizeof(resp));
+            break;
+        }
+
+        case OP_GET_DEVICE_ID: {
+            send_frame(OP_DEVICE_ID_RESP, seq, qsac_token_get_device_id(), QSAC_TOKEN_DEVICE_ID_SIZE);
+            break;
+        }
+
+        case OP_SYNC_TIME: {
+            /* Authenticated time sync over AES-256-GCM session:
+             * Payload: IV (12B) + AAD_counter (4B) + CT(epoch_u32_le, 4B) + Tag (16B) = 36B */
+            if (!g_session_established) {
+                int32_t err = QSAC_ERR_INVALID_STATE;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            if (len != 12 + 4 + 4 + 16) {
+                int32_t err = QSAC_ERR_INVALID_PARAM;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            const uint8_t *iv = payload;
+            const uint8_t *aad = payload + 12;
+            const uint8_t *ct = payload + 16;
+            const uint8_t *tag = payload + 20;
+
+            uint32_t rx_counter = ((uint32_t)aad[0] << 24) |
+                                  ((uint32_t)aad[1] << 16) |
+                                  ((uint32_t)aad[2] << 8)  |
+                                  ((uint32_t)aad[3]);
+            if (g_counter_initialized && rx_counter <= g_last_rx_counter) {
+                int32_t err = QSAC_ERR_REPLAY_DETECTED;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+
+            uint8_t pt[4];
+            qsac_status_t st = qsac_aes_gcm_decrypt(
+                g_active_session_key, iv, aad, 4, ct, 4, tag, pt);
+            if (st != QSAC_OK) {
+                int32_t err = st;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+
+            g_last_rx_counter = rx_counter;
+            g_counter_initialized = 1;
+            uint32_t epoch_sec = ((uint32_t)pt[0]) | ((uint32_t)pt[1] << 8) |
+                                 ((uint32_t)pt[2] << 16) | ((uint32_t)pt[3] << 24);
+            st = qsac_token_sync_clock(epoch_sec);
+            if (st != QSAC_OK) {
+                int32_t err = st;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            send_frame(OP_SYNC_TIME_RESP, seq, pt, 4);
+            break;
+        }
+
+        case OP_TVLA_BATCH: {
+            /* Payload: primitive_id (1B) + class_id (1B) + count (4B uint32_t LE) */
+            if (len < 6) {
+                int32_t err = QSAC_ERR_INVALID_PARAM;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            uint8_t prim_id = payload[0];
+            uint8_t class_id = payload[1];
+            uint32_t count = (uint32_t)payload[2] | ((uint32_t)payload[3] << 8) |
+                             ((uint32_t)payload[4] << 16) | ((uint32_t)payload[5] << 24);
+            qsac_tvla_batch_t batch;
+            qsac_tvla_run_batch(prim_id, class_id, count, &batch);
+            send_frame(OP_TVLA_BATCH_RESP, seq, (const uint8_t *)&batch, sizeof(batch));
             break;
         }
 

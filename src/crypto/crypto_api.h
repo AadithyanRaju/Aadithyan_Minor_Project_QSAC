@@ -82,13 +82,41 @@ typedef enum {
 qsac_status_t qsac_crypto_init(void);
 
 /* ----------------------------------------------
- * Random number generation
+ * Random number generation & entropy strategies
  * ---------------------------------------------- */
 
+typedef enum {
+    QSAC_RNG_AUTO              = 0, /* Hybrid DRBG (ATECC608B/ROSC seed + SHAKE-256 DRBG) */
+    QSAC_RNG_ROSC_RAW          = 1, /* Unconditioned RP2040 ROSC bit polling */
+    QSAC_RNG_ROSC_CONDITIONED  = 2, /* Oversampled ROSC + SP 800-90B health tests + SHAKE-256 */
+    QSAC_RNG_ATECC_DIRECT      = 3, /* Direct ATECC608B I2C TRNG per 32B chunk */
+    QSAC_RNG_HYBRID_DRBG       = 4, /* Seeded once from HW TRNG/ROSC, expanded via SHAKE-256 DRBG */
+} qsac_rng_strategy_t;
+
 /**
- * @brief Fill buffer with cryptographically secure random bytes from the HW TRNG.
+ * @brief Fill buffer with cryptographically secure random bytes.
  */
 qsac_status_t qsac_random_bytes(uint8_t *buf, size_t len);
+
+/**
+ * @brief Select the active RNG / entropy strategy at runtime.
+ */
+qsac_status_t qsac_set_rng_strategy(qsac_rng_strategy_t strategy);
+
+/**
+ * @brief Return the active RNG / entropy strategy.
+ */
+qsac_rng_strategy_t qsac_get_rng_strategy(void);
+
+/**
+ * @brief Sample raw RP2040 ROSC bits with a configurable inter-bit delay loop count.
+ */
+qsac_status_t qsac_rosc_sample_raw(uint8_t *buf, size_t len, uint32_t delay_loops);
+
+/**
+ * @brief Set the default ROSC inter-bit delay loop count for ROSC strategies.
+ */
+void qsac_set_rosc_delay_loops(uint32_t loops);
 
 /* ----------------------------------------------
  * ECC P-256 (HSM-accelerated)

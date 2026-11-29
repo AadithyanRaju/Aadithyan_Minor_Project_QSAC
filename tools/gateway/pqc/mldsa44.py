@@ -435,9 +435,9 @@ def expand_matrix(rho: bytes) -> list[list[list[int]]]:
 # Public API: KeyGen, Sign, Verify
 # ──────────────────────────────────────────────
 
-def mldsa44_keypair() -> tuple[bytes, bytes]:
-    """Generates an ML-DSA-44 keypair (pk, sk)."""
-    seedbuf = hashlib.shake_256(os.urandom(32)).digest(2 * DILITHIUM_SEEDBYTES + DILITHIUM_CRHBYTES)
+def mldsa44_keypair_derand(seed: bytes) -> tuple[bytes, bytes]:
+    """Deterministic FIPS 204 ML-DSA-44 keypair from 32-byte seed."""
+    seedbuf = hashlib.shake_256(seed + bytes([DILITHIUM_K, DILITHIUM_L])).digest(2 * DILITHIUM_SEEDBYTES + DILITHIUM_CRHBYTES)
     rho = seedbuf[:32]
     rhoprime = seedbuf[32: 32 + 64]
     key = seedbuf[32 + 64:]
@@ -471,12 +471,16 @@ def mldsa44_keypair() -> tuple[bytes, bytes]:
     sk = pack_sk(rho, tr, key, t0, s1, s2)
     return pk, sk
 
-def mldsa44_sign(sk: bytes, msg: bytes) -> bytes:
-    """Signs a message using ML-DSA-44 private key."""
+def mldsa44_keypair() -> tuple[bytes, bytes]:
+    """Generates an ML-DSA-44 keypair (pk, sk)."""
+    return mldsa44_keypair_derand(os.urandom(32))
+
+def mldsa44_sign_derand(sk: bytes, msg: bytes, rnd: bytes) -> bytes:
+    """Signs a message using FIPS 204 ML-DSA-44 (pure, empty context) with explicit 32-byte rnd."""
     rho, tr, key, t0, s1, s2 = unpack_sk(sk)
 
-    mu = hashlib.shake_256(tr + msg).digest(DILITHIUM_CRHBYTES)
-    rhoprime = hashlib.shake_256(key + mu).digest(DILITHIUM_CRHBYTES)
+    mu = hashlib.shake_256(tr + b"\x00\x00" + msg).digest(DILITHIUM_CRHBYTES)
+    rhoprime = hashlib.shake_256(key + rnd + mu).digest(DILITHIUM_CRHBYTES)
 
     mat = expand_matrix(rho)
     s1_ntt = [ntt(p) for p in s1]
@@ -562,6 +566,10 @@ def mldsa44_sign(sk: bytes, msg: bytes) -> bytes:
 
         return pack_sig(c, z, h)
 
+def mldsa44_sign(sk: bytes, msg: bytes) -> bytes:
+    """Signs a message using FIPS 204 ML-DSA-44 private key (hedged)."""
+    return mldsa44_sign_derand(sk, msg, os.urandom(32))
+
 def mldsa44_verify(pk: bytes, msg: bytes, sig: bytes) -> bool:
     """Verifies an ML-DSA-44 signature against public key."""
     if len(sig) != DILITHIUM_SIGNATUREBYTES or len(pk) != DILITHIUM_PUBLICKEYBYTES:
@@ -577,7 +585,7 @@ def mldsa44_verify(pk: bytes, msg: bytes, sig: bytes) -> bool:
         if chknorm(z[i], DILITHIUM_GAMMA1 - DILITHIUM_BETA):
             return False
 
-    mu = hashlib.shake_256(hashlib.shake_256(pk).digest(DILITHIUM_TRBYTES) + msg).digest(DILITHIUM_CRHBYTES)
+    mu = hashlib.shake_256(hashlib.shake_256(pk).digest(DILITHIUM_TRBYTES) + b"\x00\x00" + msg).digest(DILITHIUM_CRHBYTES)
     cp = poly_challenge(c)
     mat = expand_matrix(rho)
 

@@ -29,6 +29,18 @@
 #define OP_TVLA_SAMPLE       0x8B
 #define OP_FOOTPRINT         0x0D
 #define OP_FOOTPRINT_RESP    0x8D
+#define OP_RUN_DECOMPOSITION 0x0E
+#define OP_DECOMPOSITION_RPT 0x8E
+#define OP_ENTROPY_CAPTURE   0x0F
+#define OP_ENTROPY_DATA      0x8F
+#define OP_SET_RNG_STRATEGY  0x10
+#define OP_SET_RNG_RESP      0x90
+#define OP_GET_DEVICE_ID     0x11
+#define OP_DEVICE_ID_RESP    0x91
+#define OP_SYNC_TIME         0x12
+#define OP_SYNC_TIME_RESP    0x92
+#define OP_TVLA_BATCH        0x13
+#define OP_TVLA_BATCH_RESP   0x93
 #define OP_ERROR             0xFF
 
 /**

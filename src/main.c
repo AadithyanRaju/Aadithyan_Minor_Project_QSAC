@@ -667,6 +667,14 @@ static int test_state_machine_and_tokens(void)
     hal_uart_printf("  State -> %s (Permissions: 0x%08lX)\r\n",
                     qsac_sm_get_state_name(qsac_sm_get_state(&sm)), (unsigned long)granted_perms);
 
+    /* Test Replay Rejection inside validity window */
+    status = qsac_token_verify(&token, 1700001001, &granted_perms);
+    if (status != QSAC_ERR_REPLAY_DETECTED) {
+        hal_uart_print("  ERROR: Replayed token passed verification!\r\n");
+        return 0;
+    }
+    hal_uart_print("  Replayed Token Rejection: PASS\r\n");
+
     /* Test Expired Token Rejection */
     status = qsac_token_verify(&token, 1700009999, &granted_perms); // expired
     if (status == QSAC_OK) {

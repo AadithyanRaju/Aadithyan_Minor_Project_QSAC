@@ -57,7 +57,7 @@ class QsacRbacTester:
             self.server.ser.read(self.server.ser.in_waiting)
 
         now = int(time.time())
-        device_id = bytes([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])
+        device_id = self.server.get_device_id()
 
         # Test all 16 permutations (bit combinations 0..15)
         for i in range(16):
@@ -78,9 +78,10 @@ class QsacRbacTester:
 
             perm_desc = "+".join(perm_names) if perm_names else "NONE (0x00)"
 
-            payload_bytes = struct.pack('<16sIII', device_id, now - 10, now + 3600, perm_mask)
+            nonce = os.urandom(16)
+            payload_bytes = struct.pack('<16sIII16s', device_id, now - 10, now + 3600, perm_mask, nonce)
             sig = mldsa44_sign(self.server.auth_sk, payload_bytes)
-            token_frame = struct.pack('<I', now) + payload_bytes + sig
+            token_frame = payload_bytes + sig
 
             self.server.ser.reset_input_buffer()
             self.server.send_frame(OP_SUBMIT_TOKEN, token_frame)

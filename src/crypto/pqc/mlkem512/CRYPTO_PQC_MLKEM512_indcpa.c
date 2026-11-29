@@ -78,7 +78,10 @@ void indcpa_keypair_derand(uint8_t pk[KYBER_INDCPA_PUBLICKEYBYTES],
     polyvec *pkpv = &kem_ws.pv[3];
     polyvec *skpv = &kem_ws.pv[4];
 
-    sha3_512(buf, coins, KYBER_SYMBYTES);
+    uint8_t d_k[KYBER_SYMBYTES + 1];
+    memcpy(d_k, coins, KYBER_SYMBYTES);
+    d_k[KYBER_SYMBYTES] = KYBER_K;
+    sha3_512(buf, d_k, sizeof(d_k));
 
     gen_matrix(a, publicseed, 0);
 

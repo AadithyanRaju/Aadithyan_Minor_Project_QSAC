@@ -20,6 +20,9 @@
 #include "hardware/clocks.h"
 #define GET_TIME_US() time_us_64()
 #define CLOCK_MHZ 125
+extern volatile uint64_t g_qsac_bench_rng_us;
+extern volatile uint32_t g_qsac_bench_rng_bytes;
+extern volatile uint64_t g_qsac_bench_keccak_us;
 #else
 #include <time.h>
 static uint64_t get_host_time_us(void) {
@@ -29,6 +32,9 @@ static uint64_t get_host_time_us(void) {
 }
 #define GET_TIME_US() get_host_time_us()
 #define CLOCK_MHZ 125
+static volatile uint64_t g_qsac_bench_rng_us = 0;
+static volatile uint32_t g_qsac_bench_rng_bytes = 0;
+static volatile uint64_t g_qsac_bench_keccak_us = 0;
 #endif
 
 #define STACK_CANARY_WORD 0xA5A5A5A5
@@ -193,19 +199,24 @@ static void init_token_bench(void) {
     qsac_token_load_authority_key(g_dsa_pk);
     qsac_access_token_t token;
     memset(&token, 0, sizeof(token));
+    memcpy(token.payload.device_id, qsac_token_get_device_id(), QSAC_TOKEN_DEVICE_ID_SIZE);
     token.payload.issued_at = 100;
     token.payload.expires_at = 200;
     token.payload.permissions = 3;
+    memset(token.payload.nonce, 0x42, QSAC_TOKEN_NONCE_SIZE);
     qsac_mldsa_sign(g_dsa_sk, (const uint8_t *)&token.payload, sizeof(token.payload), g_dsa_sig);
 }
 
 static void op_token_verify(void) {
     qsac_access_token_t token;
     memset(&token, 0, sizeof(token));
+    memcpy(token.payload.device_id, qsac_token_get_device_id(), QSAC_TOKEN_DEVICE_ID_SIZE);
     token.payload.issued_at = 100;
     token.payload.expires_at = 200;
     token.payload.permissions = 3;
+    memset(token.payload.nonce, 0x42, QSAC_TOKEN_NONCE_SIZE);
     memcpy(token.signature, g_dsa_sig, sizeof(token.signature));
+    qsac_token_reset_replay_cache();
     uint32_t perms = 0;
     qsac_token_verify(&token, 150, &perms);
 }
@@ -221,7 +232,7 @@ void qsac_benchmarks_run_all(qsac_benchmark_callback_t callback) {
     qsac_ecc_keygen(1, g_ecc_pk);
 
     /* 1. Symmetric & Hash Primitives */
-    run_and_report("RNG ROSC (32B)", 50, 32, NULL, op_rng, callback);
+    run_and_report("RNG Active (32B)", 50, 32, NULL, op_rng, callback);
     run_and_report("SHA-256 (1KB)", 20, 1024, NULL, op_sha256_1k, callback);
     run_and_report("SHA-3-256 (1KB)", 20, 1024, NULL, op_sha3_1k, callback);
     run_and_report("HKDF-SHA-256", 50, 64, NULL, op_hkdf, callback);
@@ -229,23 +240,23 @@ void qsac_benchmarks_run_all(qsac_benchmark_callback_t callback) {
     run_and_report("AES-256-GCM Dec (1KB)", 20, 1024, NULL, op_aes_gcm_dec_1k, callback);
 
     /* 2. Classical Asymmetric (ECC P-256) */
-    run_and_report("ECDH P-256 KeyGen", 5, 0, NULL, op_ecdh_keygen, callback);
-    run_and_report("ECDH P-256 SharedSecret", 5, 0, NULL, op_ecdh_secret, callback);
-    run_and_report("ECDSA P-256 Sign", 5, 32, NULL, op_ecdsa_sign, callback);
-    run_and_report("ECDSA P-256 Verify", 5, 32, NULL, op_ecdsa_verify, callback);
+    run_and_report("ECDH P-256 KeyGen", 10, 0, NULL, op_ecdh_keygen, callback);
+    run_and_report("ECDH P-256 SharedSecret", 10, 0, NULL, op_ecdh_secret, callback);
+    run_and_report("ECDSA P-256 Sign", 10, 32, NULL, op_ecdsa_sign, callback);
+    run_and_report("ECDSA P-256 Verify", 10, 32, NULL, op_ecdsa_verify, callback);
 
     /* 3. Post-Quantum KEM (FIPS 203 ML-KEM-512) */
-    run_and_report("ML-KEM-512 KeyGen", 10, 0, NULL, op_mlkem_keygen, callback);
-    run_and_report("ML-KEM-512 Encaps", 10, 0, NULL, op_mlkem_encaps, callback);
-    run_and_report("ML-KEM-512 Decaps", 10, 0, NULL, op_mlkem_decaps, callback);
+    run_and_report("ML-KEM-512 KeyGen", 30, 0, NULL, op_mlkem_keygen, callback);
+    run_and_report("ML-KEM-512 Encaps", 30, 0, NULL, op_mlkem_encaps, callback);
+    run_and_report("ML-KEM-512 Decaps", 30, 0, NULL, op_mlkem_decaps, callback);
 
     /* 4. Post-Quantum Signature (FIPS 204 ML-DSA-44) */
-    run_and_report("ML-DSA-44 KeyGen", 3, 0, NULL, op_mldsa_keygen, callback);
-    run_and_report("ML-DSA-44 Sign", 3, 32, NULL, op_mldsa_sign, callback);
-    run_and_report("ML-DSA-44 Verify", 5, 32, NULL, op_mldsa_verify, callback);
+    run_and_report("ML-DSA-44 KeyGen", 20, 0, NULL, op_mldsa_keygen, callback);
+    run_and_report("ML-DSA-44 Sign", 50, 32, NULL, op_mldsa_sign, callback);
+    run_and_report("ML-DSA-44 Verify", 30, 32, NULL, op_mldsa_verify, callback);
 
     /* 5. Access Control Token Verification */
-    run_and_report("Access Token Verify", 5, sizeof(qsac_token_payload_t), init_token_bench, op_token_verify, callback);
+    run_and_report("Access Token Verify", 20, sizeof(qsac_token_payload_t), init_token_bench, op_token_verify, callback);
 }
 
 void qsac_tvla_run(uint8_t primitive_id, uint8_t class_id, uint16_t count, qsac_tvla_callback_t callback)
@@ -354,4 +365,159 @@ void qsac_tvla_run(uint8_t primitive_id, uint8_t class_id, uint16_t count, qsac_
             callback(&sample);
         }
     }
+}
+
+/* ----------------------------------------------
+ * Cost Decomposition & Tail-Latency Benchmarks
+ * ---------------------------------------------- */
+
+#define DECOMP_MAX_ITERS 100
+
+static qsac_handshake_client_ctx_t g_hs_cli_ctx;
+static qsac_handshake_server_ctx_t g_hs_srv_ctx;
+static qsac_client_hello_t g_hs_cli_hello;
+static qsac_server_hello_t g_hs_srv_hello;
+static qsac_client_finished_t g_hs_cli_fin;
+
+static void op_hybrid_handshake_full(void) {
+    qsac_handshake_client_init(&g_hs_cli_ctx, 1);
+    qsac_handshake_client_create_hello(&g_hs_cli_ctx, &g_hs_cli_hello);
+    qsac_handshake_server_process_hello_and_respond(
+        &g_hs_srv_ctx, 2, g_dsa_sk, &g_hs_cli_hello, &g_hs_srv_hello);
+    qsac_handshake_client_process_server_hello(
+        &g_hs_cli_ctx, g_dsa_pk, &g_hs_srv_hello, &g_hs_cli_fin);
+}
+
+static void sort_u32(uint32_t *arr, uint32_t n) {
+    for (uint32_t i = 1; i < n; i++) {
+        uint32_t key = arr[i];
+        int32_t j = (int32_t)i - 1;
+        while (j >= 0 && arr[j] > key) {
+            arr[j + 1] = arr[j];
+            j--;
+        }
+        arr[j + 1] = key;
+    }
+}
+
+static void run_decomp_op(const char *name, uint8_t strategy, uint32_t iters,
+                          void (*op_fn)(void), qsac_decomp_callback_t callback) {
+    if (iters == 0) return;
+    if (iters > DECOMP_MAX_ITERS) iters = DECOMP_MAX_ITERS;
+
+    static uint32_t samples_us[DECOMP_MAX_ITERS];
+    uint64_t sum_total = 0;
+    uint64_t sum_entropy = 0;
+    uint64_t sum_keccak = 0;
+    uint64_t sum_rng_bytes = 0;
+    uint32_t min_us = UINT32_MAX;
+    uint32_t max_us = 0;
+
+    for (uint32_t i = 0; i < iters; i++) {
+        g_qsac_bench_rng_us = 0;
+        g_qsac_bench_rng_bytes = 0;
+        g_qsac_bench_keccak_us = 0;
+
+        uint64_t t0 = GET_TIME_US();
+        op_fn();
+        uint64_t t1 = GET_TIME_US();
+
+        uint32_t tot = (uint32_t)(t1 - t0);
+        uint32_t ent = (uint32_t)g_qsac_bench_rng_us;
+        uint32_t kec = (uint32_t)g_qsac_bench_keccak_us;
+
+        samples_us[i] = tot;
+        sum_total += tot;
+        sum_entropy += ent;
+        sum_keccak += kec;
+        sum_rng_bytes += g_qsac_bench_rng_bytes;
+        if (tot < min_us) min_us = tot;
+        if (tot > max_us) max_us = tot;
+    }
+
+    sort_u32(samples_us, iters);
+
+    qsac_decomp_record_t rec;
+    memset(&rec, 0, sizeof(rec));
+    strncpy(rec.name, name, sizeof(rec.name) - 1);
+    rec.rng_strategy = strategy;
+    rec.iterations = iters;
+    rec.avg_total_us = (uint32_t)(sum_total / iters);
+    rec.p50_total_us = samples_us[iters / 2];
+    uint32_t p95_idx = (iters * 95) / 100;
+    if (p95_idx >= iters) p95_idx = iters - 1;
+    rec.p95_total_us = samples_us[p95_idx];
+    rec.min_total_us = min_us;
+    rec.max_total_us = max_us;
+    rec.avg_entropy_us = (uint32_t)(sum_entropy / iters);
+    rec.avg_keccak_us = (uint32_t)(sum_keccak / iters);
+    uint32_t overhead = rec.avg_entropy_us + rec.avg_keccak_us;
+    rec.avg_compute_us = (rec.avg_total_us > overhead) ? (rec.avg_total_us - overhead) : 0;
+    rec.rng_bytes_per_op = (uint32_t)(sum_rng_bytes / iters);
+
+    if (callback) {
+        callback(&rec);
+    }
+}
+
+void qsac_benchmarks_run_decomposition(uint8_t rng_strategy, qsac_decomp_callback_t callback) {
+    if (!callback) return;
+
+    qsac_rng_strategy_t prev = qsac_get_rng_strategy();
+    if (qsac_set_rng_strategy((qsac_rng_strategy_t)rng_strategy) != QSAC_OK) {
+        return;
+    }
+    if (rng_strategy == QSAC_RNG_ROSC_CONDITIONED) {
+        qsac_set_rosc_delay_loops(100);
+    } else {
+        qsac_set_rosc_delay_loops(100);
+    }
+
+    qsac_sha256((const uint8_t *)"QSAC-DECOMP", 11, g_bench_hash);
+    qsac_ecc_keygen(1, g_ecc_pk);
+    qsac_mlkem_keygen(g_kem_pk, g_kem_sk);
+    qsac_mldsa_keygen(g_dsa_pk, g_dsa_sk);
+
+    run_decomp_op("ML-KEM-512 KeyGen", rng_strategy, 50, op_mlkem_keygen, callback);
+    run_decomp_op("ML-KEM-512 Encaps", rng_strategy, 50, op_mlkem_encaps, callback);
+    run_decomp_op("ML-KEM-512 Decaps", rng_strategy, 50, op_mlkem_decaps, callback);
+    run_decomp_op("ML-DSA-44 KeyGen", rng_strategy, 30, op_mldsa_keygen, callback);
+    run_decomp_op("ML-DSA-44 Sign", rng_strategy, 100, op_mldsa_sign, callback);
+    run_decomp_op("ML-DSA-44 Verify", rng_strategy, 50, op_mldsa_verify, callback);
+    run_decomp_op("ECDH P-256 KeyGen", rng_strategy, 10, op_ecdh_keygen, callback);
+    run_decomp_op("ECDH P-256 SharedSecret", rng_strategy, 10, op_ecdh_secret, callback);
+    run_decomp_op("Hybrid Handshake Full", rng_strategy, 20, op_hybrid_handshake_full, callback);
+
+    qsac_set_rosc_delay_loops(100);
+    qsac_set_rng_strategy(prev);
+}
+
+static qsac_tvla_batch_t *g_batch_acc = NULL;
+
+static void tvla_batch_acc_cb(const qsac_tvla_sample_t *sample) {
+    if (!g_batch_acc) return;
+    double x = (double)sample->execution_time_us;
+    g_batch_acc->count++;
+    double delta = x - g_batch_acc->mean_us;
+    g_batch_acc->mean_us += delta / (double)g_batch_acc->count;
+    double delta2 = x - g_batch_acc->mean_us;
+    g_batch_acc->m2_us += delta * delta2;
+    if (sample->execution_time_us < g_batch_acc->min_us) g_batch_acc->min_us = sample->execution_time_us;
+    if (sample->execution_time_us > g_batch_acc->max_us) g_batch_acc->max_us = sample->execution_time_us;
+}
+
+void qsac_tvla_run_batch(uint8_t primitive_id, uint8_t class_id, uint32_t count, qsac_tvla_batch_t *out) {
+    if (!out || count == 0) return;
+    memset(out, 0, sizeof(*out));
+    out->primitive_id = primitive_id;
+    out->class_id = class_id;
+    out->min_us = UINT32_MAX;
+    g_batch_acc = out;
+    /* Run in chunks of up to 65535 */
+    while (count > 0) {
+        uint16_t chunk = (count > 65535u) ? 65535u : (uint16_t)count;
+        qsac_tvla_run(primitive_id, class_id, chunk, tvla_batch_acc_cb);
+        count -= chunk;
+    }
+    g_batch_acc = NULL;
 }

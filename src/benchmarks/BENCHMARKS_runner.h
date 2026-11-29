@@ -30,6 +30,25 @@ typedef void (*qsac_benchmark_callback_t)(const qsac_benchmark_record_t *record)
 
 void qsac_benchmarks_run_all(qsac_benchmark_callback_t callback);
 
+typedef struct {
+    char     name[QSAC_BENCHMARK_NAME_LEN];
+    uint8_t  rng_strategy;
+    uint32_t iterations;
+    uint32_t avg_total_us;
+    uint32_t p50_total_us;
+    uint32_t p95_total_us;
+    uint32_t min_total_us;
+    uint32_t max_total_us;
+    uint32_t avg_entropy_us;
+    uint32_t avg_keccak_us;
+    uint32_t avg_compute_us;
+    uint32_t rng_bytes_per_op;
+} __attribute__((packed)) qsac_decomp_record_t;
+
+typedef void (*qsac_decomp_callback_t)(const qsac_decomp_record_t *record);
+
+void qsac_benchmarks_run_decomposition(uint8_t rng_strategy, qsac_decomp_callback_t callback);
+
 typedef enum {
     QSAC_TVLA_PRIMITIVE_MLKEM_DECAPS = 0,
     QSAC_TVLA_PRIMITIVE_MLDSA_VERIFY = 1,
@@ -48,6 +67,18 @@ typedef struct {
 typedef void (*qsac_tvla_callback_t)(const qsac_tvla_sample_t *sample);
 
 void qsac_tvla_run(uint8_t primitive_id, uint8_t class_id, uint16_t count, qsac_tvla_callback_t callback);
+
+typedef struct {
+    uint8_t  primitive_id;
+    uint8_t  class_id;
+    uint32_t count;
+    double   mean_us;
+    double   m2_us; /* Sum of squared deviations for exact variance */
+    uint32_t min_us;
+    uint32_t max_us;
+} __attribute__((packed)) qsac_tvla_batch_t;
+
+void qsac_tvla_run_batch(uint8_t primitive_id, uint8_t class_id, uint32_t count, qsac_tvla_batch_t *out);
 
 #ifdef __cplusplus
 }

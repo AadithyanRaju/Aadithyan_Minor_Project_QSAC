@@ -36,7 +36,8 @@ int pqcrystals_kyber512_ref_enc_derand(uint8_t *ct, uint8_t *ss, const uint8_t *
 
     indcpa_enc(ct, buf, pk, kr + KYBER_SYMBYTES);
 
-    shake256(ss, KYBER_SSBYTES, kr, KYBER_SYMBYTES);
+    /* FIPS 203 Section 6.2: shared secret K is kr[0..31] directly */
+    memcpy(ss, kr, KYBER_SSBYTES);
     return 0;
 }
 
@@ -63,9 +64,7 @@ int pqcrystals_kyber512_ref_dec(uint8_t *ss, const uint8_t *ct, const uint8_t *s
 
     int fail = pqc_verify(ct, cmp, KYBER_CIPHERTEXTBYTES);
 
-    shake256(kr, KYBER_SYMBYTES, kr, KYBER_SYMBYTES);
-
-    // Compute rejection key: SHAKE256(z || ct)
+    /* Compute rejection key: J(z || ct) = SHAKE256(z || ct) */
     uint8_t rk[KYBER_SYMBYTES];
     shake256incctx state;
     shake256_inc_init(&state);

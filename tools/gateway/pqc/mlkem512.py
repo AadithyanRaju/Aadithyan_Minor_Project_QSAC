@@ -285,7 +285,7 @@ def poly_tomsg(p: list[int]) -> bytes:
     return bytes(msg)
 
 def indcpa_keypair(coins: bytes) -> tuple[bytes, bytes]:
-    buf = hashlib.sha3_512(coins).digest()
+    buf = hashlib.sha3_512(coins + bytes([KYBER_K])).digest()
     publicseed = buf[:32]
     noiseseed = buf[32:]
 
@@ -378,8 +378,7 @@ def mlkem512_encaps(pk: bytes) -> tuple[bytes, bytes]:
     k = kr[:32]
     r = kr[32:]
     ct = indcpa_enc(m, pk, r)
-    ss = hashlib.shake_256(k).digest(KYBER_SSBYTES)
-    return ct, ss
+    return ct, k
 
 def mlkem512_decaps(ct: bytes, sk: bytes) -> bytes:
     """Decapsulates shared secret with recipient's private key (implicit rejection)."""
@@ -396,8 +395,7 @@ def mlkem512_decaps(ct: bytes, sk: bytes) -> bytes:
 
     cmp_ct = indcpa_enc(m_prime, pk, r_prime)
     if ct == cmp_ct:
-        return hashlib.shake_256(k_prime).digest(KYBER_SSBYTES)
+        return k_prime
     else:
-        # Implicit rejection
-        rk = hashlib.shake_256(z + ct).digest(KYBER_SYMBYTES)
-        return hashlib.shake_256(rk).digest(KYBER_SSBYTES)
+        # FIPS 203 implicit rejection: J(z || ct) = SHAKE256(z || ct)
+        return hashlib.shake_256(z + ct).digest(KYBER_SSBYTES)

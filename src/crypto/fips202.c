@@ -5,6 +5,11 @@
 
 #include "fips202.h"
 #include <string.h>
+#if defined(QSAC_PLATFORM_PICO)
+#include "hardware/timer.h"
+volatile uint64_t g_qsac_bench_keccak_us = 0;
+volatile uint32_t g_qsac_bench_keccak_calls = 0;
+#endif
 
 #define NROUNDS 24
 
@@ -42,7 +47,7 @@ static const uint64_t KeccakF_RoundConstants[24] = {
     0x0000000080000001ULL, 0x8000000080008008ULL
 };
 
-static void __attribute__((optimize("O3"))) KeccakF1600_StatePermute(uint64_t state[25]) {
+static void __attribute__((optimize("O3"))) KeccakF1600_StatePermute_core(uint64_t state[25]) {
     int round;
     uint64_t Aba, Abe, Abi, Abo, Abu;
     uint64_t Aga, Age, Agi, Ago, Agu;
@@ -205,6 +210,17 @@ static void __attribute__((optimize("O3"))) KeccakF1600_StatePermute(uint64_t st
     state[10] = Aka; state[11] = Ake; state[12] = Aki; state[13] = Ako; state[14] = Aku;
     state[15] = Ama; state[16] = Ame; state[17] = Ami; state[18] = Amo; state[19] = Amu;
     state[20] = Asa; state[21] = Ase; state[22] = Asi; state[23] = Aso; state[24] = Asu;
+}
+
+static void KeccakF1600_StatePermute(uint64_t state[25]) {
+#if defined(QSAC_PLATFORM_PICO)
+    uint64_t t0 = time_us_64();
+    KeccakF1600_StatePermute_core(state);
+    g_qsac_bench_keccak_us += (time_us_64() - t0);
+    g_qsac_bench_keccak_calls++;
+#else
+    KeccakF1600_StatePermute_core(state);
+#endif
 }
 
 static void keccak_absorb(uint64_t s[25], size_t r, const uint8_t *m, size_t mlen, uint8_t p) {
