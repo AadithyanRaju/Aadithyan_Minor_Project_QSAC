@@ -312,7 +312,7 @@ def run_uart_sweep(port: str, delays: list[int], num_bytes: int, out_json: str, 
 
     dev_id = server.get_device_id().hex()
     try:
-        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+        commit = subprocess.check_output(["git", "describe", "--always", "--dirty"], text=True).strip()
     except Exception:
         commit = "unknown"
 

@@ -521,3 +521,130 @@ void qsac_tvla_run_batch(uint8_t primitive_id, uint8_t class_id, uint32_t count,
     }
     g_batch_acc = NULL;
 }
+
+static void welford_push(qsac_tvla_batch_t *acc, uint32_t us) {
+    double x = (double)us;
+    acc->count++;
+    double delta = x - acc->mean_us;
+    acc->mean_us += delta / (double)acc->count;
+    double delta2 = x - acc->mean_us;
+    acc->m2_us += delta * delta2;
+    if (us < acc->min_us) acc->min_us = us;
+    if (us > acc->max_us) acc->max_us = us;
+}
+
+void qsac_tvla_run_interleaved(uint8_t primitive_id, uint32_t count,
+                               qsac_tvla_batch_t *out_a, qsac_tvla_batch_t *out_b) {
+    if (!out_a || !out_b || count == 0) return;
+    memset(out_a, 0, sizeof(*out_a));
+    memset(out_b, 0, sizeof(*out_b));
+    out_a->primitive_id = primitive_id;
+    out_a->class_id = 0;
+    out_a->min_us = UINT32_MAX;
+    out_b->primitive_id = primitive_id;
+    out_b->class_id = 1;
+    out_b->min_us = UINT32_MAX;
+
+    if (primitive_id == QSAC_TVLA_PRIMITIVE_MLKEM_DECAPS) {
+        static uint8_t pk[QSAC_MLKEM_PUBKEY_SIZE];
+        static uint8_t sk[QSAC_MLKEM_PRIVKEY_SIZE];
+        static uint8_t ct_valid[QSAC_MLKEM_CIPHERTEXT_SIZE];
+        static uint8_t ct_bad[QSAC_MLKEM_CIPHERTEXT_SIZE];
+        static uint8_t ss[QSAC_MLKEM_SHARED_SECRET_SIZE];
+
+        qsac_mlkem_keygen(pk, sk);
+        qsac_mlkem_encaps(pk, ct_valid, ss);
+
+        for (uint32_t i = 0; i < count; i++) {
+            memcpy(ct_bad, ct_valid, sizeof(ct_bad));
+            ct_bad[i % sizeof(ct_bad)] ^= (uint8_t)(0xAA ^ (i & 0xFF));
+
+            if ((i & 1u) == 0) {
+                uint64_t t0 = GET_TIME_US();
+                qsac_mlkem_decaps(sk, ct_valid, ss);
+                welford_push(out_a, (uint32_t)(GET_TIME_US() - t0));
+
+                t0 = GET_TIME_US();
+                qsac_mlkem_decaps(sk, ct_bad, ss);
+                welford_push(out_b, (uint32_t)(GET_TIME_US() - t0));
+            } else {
+                uint64_t t0 = GET_TIME_US();
+                qsac_mlkem_decaps(sk, ct_bad, ss);
+                welford_push(out_b, (uint32_t)(GET_TIME_US() - t0));
+
+                t0 = GET_TIME_US();
+                qsac_mlkem_decaps(sk, ct_valid, ss);
+                welford_push(out_a, (uint32_t)(GET_TIME_US() - t0));
+            }
+        }
+    } else if (primitive_id == QSAC_TVLA_PRIMITIVE_MLDSA_VERIFY) {
+        static uint8_t pk[QSAC_MLDSA_PUBKEY_SIZE];
+        static uint8_t sk[QSAC_MLDSA_PRIVKEY_SIZE];
+        static uint8_t sig_valid[QSAC_MLDSA_SIG_SIZE];
+        static uint8_t sig_bad[QSAC_MLDSA_SIG_SIZE];
+        static uint8_t msg[32];
+        memset(msg, 0x42, sizeof(msg));
+
+        qsac_mldsa_keygen(pk, sk);
+        qsac_mldsa_sign(sk, msg, sizeof(msg), sig_valid);
+
+        for (uint32_t i = 0; i < count; i++) {
+            memcpy(sig_bad, sig_valid, sizeof(sig_bad));
+            sig_bad[i % sizeof(sig_bad)] ^= (uint8_t)(0x55 ^ (i & 0xFF));
+
+            if ((i & 1u) == 0) {
+                uint64_t t0 = GET_TIME_US();
+                qsac_mldsa_verify(pk, msg, sizeof(msg), sig_valid);
+                welford_push(out_a, (uint32_t)(GET_TIME_US() - t0));
+
+                t0 = GET_TIME_US();
+                qsac_mldsa_verify(pk, msg, sizeof(msg), sig_bad);
+                welford_push(out_b, (uint32_t)(GET_TIME_US() - t0));
+            } else {
+                uint64_t t0 = GET_TIME_US();
+                qsac_mldsa_verify(pk, msg, sizeof(msg), sig_bad);
+                welford_push(out_b, (uint32_t)(GET_TIME_US() - t0));
+
+                t0 = GET_TIME_US();
+                qsac_mldsa_verify(pk, msg, sizeof(msg), sig_valid);
+                welford_push(out_a, (uint32_t)(GET_TIME_US() - t0));
+            }
+        }
+    } else if (primitive_id == QSAC_TVLA_PRIMITIVE_AES_GCM_DEC) {
+        /* Fixed-vs-Random with VALID tags on both classes (tests key/GHASH timing) */
+        static uint8_t key_a[32], iv_a[12], aad[4], pt_a[256], ct_a[256], tag_a[16];
+        static uint8_t key_b[32], iv_b[12], pt_b[256], ct_b[256], tag_b[16], out[256];
+
+        memset(key_a, 0x11, sizeof(key_a));
+        memset(iv_a, 0x22, sizeof(iv_a));
+        memset(aad, 0x33, sizeof(aad));
+        memset(pt_a, 0x44, sizeof(pt_a));
+        qsac_aes_gcm_encrypt(key_a, iv_a, aad, sizeof(aad), pt_a, sizeof(pt_a), ct_a, tag_a);
+
+        for (uint32_t i = 0; i < count; i++) {
+            /* Deterministic pseudo-random key/iv/pt for Class B (valid tag) */
+            for (size_t k = 0; k < sizeof(key_b); k++) key_b[k] = (uint8_t)(0xA5u ^ (i * 17u + k * 31u));
+            for (size_t k = 0; k < sizeof(iv_b); k++) iv_b[k] = (uint8_t)(0x5Au ^ (i * 13u + k * 7u));
+            for (size_t k = 0; k < sizeof(pt_b); k++) pt_b[k] = (uint8_t)(0x3Cu ^ (i * 29u + k * 3u));
+            qsac_aes_gcm_encrypt(key_b, iv_b, aad, sizeof(aad), pt_b, sizeof(pt_b), ct_b, tag_b);
+
+            if ((i & 1u) == 0) {
+                uint64_t t0 = GET_TIME_US();
+                qsac_aes_gcm_decrypt(key_a, iv_a, aad, sizeof(aad), ct_a, sizeof(pt_a), tag_a, out);
+                welford_push(out_a, (uint32_t)(GET_TIME_US() - t0));
+
+                t0 = GET_TIME_US();
+                qsac_aes_gcm_decrypt(key_b, iv_b, aad, sizeof(aad), ct_b, sizeof(pt_b), tag_b, out);
+                welford_push(out_b, (uint32_t)(GET_TIME_US() - t0));
+            } else {
+                uint64_t t0 = GET_TIME_US();
+                qsac_aes_gcm_decrypt(key_b, iv_b, aad, sizeof(aad), ct_b, sizeof(pt_b), tag_b, out);
+                welford_push(out_b, (uint32_t)(GET_TIME_US() - t0));
+
+                t0 = GET_TIME_US();
+                qsac_aes_gcm_decrypt(key_a, iv_a, aad, sizeof(aad), ct_a, sizeof(pt_a), tag_a, out);
+                welford_push(out_a, (uint32_t)(GET_TIME_US() - t0));
+            }
+        }
+    }
+}

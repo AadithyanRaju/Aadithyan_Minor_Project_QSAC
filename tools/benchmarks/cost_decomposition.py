@@ -39,7 +39,7 @@ DECOMP_SIZE = struct.calcsize(DECOMP_STRUCT)
 
 def get_build_metadata(device_id: str) -> dict:
     try:
-        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+        commit = subprocess.check_output(["git", "describe", "--always", "--dirty"], text=True).strip()
     except Exception:
         commit = "unknown"
     return {

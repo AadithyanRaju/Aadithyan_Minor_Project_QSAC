@@ -1,0 +1,190 @@
+{
+  "timestamp": "2026-11-20 14:25:30",
+  "port": "COM4",
+  "flash_status": "PASSED",
+  "boot_self_tests": {},
+  "ping_check": true,
+  "handshake_check": true,
+  "token_valid_check": true,
+  "token_tampered_check": true,
+  "token_expired_check": true,
+  "benchmarks": [
+    {
+      "name": "RNG ROSC (32B)",
+      "iterations": 50,
+      "avg_latency_ms": 43.91,
+      "avg_cycles": 5488265,
+      "avg_mcycles": 5.488,
+      "min_mcycles": 5.488,
+      "max_mcycles": 5.516,
+      "stack_bytes": 640,
+      "data_size_bytes": 32
+    },
+    {
+      "name": "SHA-256 (1KB)",
+      "iterations": 20,
+      "avg_latency_ms": 0.92,
+      "avg_cycles": 115175,
+      "avg_mcycles": 0.115,
+      "min_mcycles": 0.114,
+      "max_mcycles": 0.135,
+      "stack_bytes": 692,
+      "data_size_bytes": 1024
+    },
+    {
+      "name": "SHA-3-256 (1KB)",
+      "iterations": 20,
+      "avg_latency_ms": 1.79,
+      "avg_cycles": 223818,
+      "avg_mcycles": 0.224,
+      "min_mcycles": 0.22,
+      "max_mcycles": 0.287,
+      "stack_bytes": 916,
+      "data_size_bytes": 1024
+    },
+    {
+      "name": "HKDF-SHA-256",
+      "iterations": 50,
+      "avg_latency_ms": 0.51,
+      "avg_cycles": 63640,
+      "avg_mcycles": 0.064,
+      "min_mcycles": 0.063,
+      "max_mcycles": 0.089,
+      "stack_bytes": 1412,
+      "data_size_bytes": 64
+    },
+    {
+      "name": "AES-256-GCM Enc (1KB)",
+      "iterations": 20,
+      "avg_latency_ms": 18.86,
+      "avg_cycles": 2357662,
+      "avg_mcycles": 2.358,
+      "min_mcycles": 2.355,
+      "max_mcycles": 2.398,
+      "stack_bytes": 780,
+      "data_size_bytes": 1024
+    },
+    {
+      "name": "AES-256-GCM Dec (1KB)",
+      "iterations": 20,
+      "avg_latency_ms": 18.85,
+      "avg_cycles": 2356062,
+      "avg_mcycles": 2.356,
+      "min_mcycles": 2.355,
+      "max_mcycles": 2.371,
+      "stack_bytes": 828,
+      "data_size_bytes": 1024
+    },
+    {
+      "name": "ECDH P-256 KeyGen",
+      "iterations": 5,
+      "avg_latency_ms": 1045.39,
+      "avg_cycles": 130673825,
+      "avg_mcycles": 130.674,
+      "min_mcycles": 130.644,
+      "max_mcycles": 130.714,
+      "stack_bytes": 5180,
+      "data_size_bytes": 0
+    },
+    {
+      "name": "ECDH P-256 SharedSecret",
+      "iterations": 5,
+      "avg_latency_ms": 930.6,
+      "avg_cycles": 116324925,
+      "avg_mcycles": 116.325,
+      "min_mcycles": 116.262,
+      "max_mcycles": 116.379,
+      "stack_bytes": 6156,
+      "data_size_bytes": 0
+    },
+    {
+      "name": "ECDSA P-256 Sign",
+      "iterations": 5,
+      "avg_latency_ms": 979.44,
+      "avg_cycles": 122429800,
+      "avg_mcycles": 122.43,
+      "min_mcycles": 122.397,
+      "max_mcycles": 122.494,
+      "stack_bytes": 6100,
+      "data_size_bytes": 32
+    },
+    {
+      "name": "ECDSA P-256 Verify",
+      "iterations": 5,
+      "avg_latency_ms": 112.48,
+      "avg_cycles": 14059575,
+      "avg_mcycles": 14.06,
+      "min_mcycles": 14.054,
+      "max_mcycles": 14.083,
+      "stack_bytes": 1196,
+      "data_size_bytes": 32
+    },
+    {
+      "name": "ML-KEM-512 KeyGen",
+      "iterations": 10,
+      "avg_latency_ms": 97.57,
+      "avg_cycles": 12196825,
+      "avg_mcycles": 12.197,
+      "min_mcycles": 12.185,
+      "max_mcycles": 12.28,
+      "stack_bytes": 1508,
+      "data_size_bytes": 0
+    },
+    {
+      "name": "ML-KEM-512 Encaps",
+      "iterations": 10,
+      "avg_latency_ms": 55.28,
+      "avg_cycles": 6910250,
+      "avg_mcycles": 6.91,
+      "min_mcycles": 6.904,
+      "max_mcycles": 6.945,
+      "stack_bytes": 1540,
+      "data_size_bytes": 0
+    },
+    {
+      "name": "ML-KEM-512 Decaps",
+      "iterations": 10,
+      "avg_latency_ms": 13.28,
+      "avg_cycles": 1660100,
+      "avg_mcycles": 1.66,
+      "min_mcycles": 1.653,
+      "max_mcycles": 1.707,
+      "stack_bytes": 2524,
+      "data_size_bytes": 0
+    },
+    {
+      "name": "ML-DSA-44 KeyGen",
+      "iterations": 3,
+      "avg_latency_ms": 83.73,
+      "avg_cycles": 10466541,
+      "avg_mcycles": 10.467,
+      "min_mcycles": 10.445,
+      "max_mcycles": 10.504,
+      "stack_bytes": 1100,
+      "data_size_bytes": 0
+    },
+    {
+      "name": "ML-DSA-44 Sign",
+      "iterations": 3,
+      "avg_latency_ms": 344.11,
+      "avg_cycles": 43013250,
+      "avg_mcycles": 43.013,
+      "min_mcycles": 42.993,
+      "max_mcycles": 43.049,
+      "stack_bytes": 1412,
+      "data_size_bytes": 32
+    },
+    {
+      "name": "ML-DSA-44 Verify",
+      "iterations": 5,
+      "avg_latency_ms": 44.79,
+      "avg_cycles": 5599075,
+      "avg_mcycles": 5.599,
+      "min_mcycles": 5.587,
+      "max_mcycles": 5.638,
+      "stack_bytes": 1244,
+      "data_size_bytes": 32
+    }
+  ],
+  "telemetry_check": true
+}

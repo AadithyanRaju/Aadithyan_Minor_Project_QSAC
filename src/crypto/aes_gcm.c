@@ -19,19 +19,16 @@ static void ghash_mult(const uint8_t x[16], const uint8_t y[16], uint8_t out[16]
     for (int i = 0; i < 128; ++i) {
         int byte_idx = i / 8;
         int bit_idx = 7 - (i % 8);
-        if ((x[byte_idx] >> bit_idx) & 1) {
-            for (int j = 0; j < 16; ++j) {
-                z[j] ^= v[j];
-            }
+        uint8_t x_mask = (uint8_t)(-((x[byte_idx] >> bit_idx) & 1u));
+        for (int j = 0; j < 16; ++j) {
+            z[j] ^= v[j] & x_mask;
         }
-        int lsb = v[15] & 1;
+        uint8_t lsb_mask = (uint8_t)(-(v[15] & 1u));
         for (int j = 15; j > 0; --j) {
-            v[j] = (v[j] >> 1) | (v[j - 1] << 7);
+            v[j] = (uint8_t)((v[j] >> 1) | (v[j - 1] << 7));
         }
         v[0] >>= 1;
-        if (lsb) {
-            v[0] ^= 0xe1;
-        }
+        v[0] ^= 0xe1u & lsb_mask;
     }
     memcpy(out, z, 16);
 }

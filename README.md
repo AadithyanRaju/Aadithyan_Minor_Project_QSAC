@@ -370,18 +370,29 @@ python tools/security/qsac_security_suite.py
 | **SEC-08** | Out-of-Order State Injection | Unauthenticated commands blocked by state machine | **✓ PASS** |
 | **SEC-09** | AES-256-GCM Ciphertext Bit-Flip | GHASH tag failure drops tampered payload | **✓ PASS** |
 | **SEC-10** | AEAD Anti-Replay Counter Rollback | Decreased counter detected and rejected | **✓ PASS** |
+| **SEC-11** | Cross-Device Token Substitution | Foreign `device_id` rejected by `qsac_token_verify()` | **✓ NEW** |
+| **SEC-12** | Valid-Window Token Replay Attack | Duplicate 16B `nonce` rejected (`QSAC_ERR_REPLAY_DETECTED`) | **✓ NEW** |
 
 ---
 
-### Step 6: Benchmark Performance Analysis
+### Step 6: Benchmark, Entropy & Cost-Decomposition Analysis
 
-Run the benchmarking harness over UART to evaluate execution speed across iterations:
+Run the benchmarking, SP 800-90B entropy sweep, and cost-decomposition harnesses over UART (pinned to `CMAKE_BUILD_TYPE=Release` with `-O3`):
 
 ```bash
-python tools/benchmarks.py --port COM3 --test speed --algo all --iterations 100
+# 1. Standard primitive benchmarks (N=20..50)
+python tools/benchmarks.py --port COM3 --test speed --algo all --iterations 50
+
+# 2. Cost decomposition & RNG strategy comparison (ROSC_RAW, ROSC_CONDITIONED, ATECC_DIRECT, HYBRID_DRBG)
+python tools/benchmarks/cost_decomposition.py --port COM3
+python tools/benchmarks/cost_decomposition.py --offline
+
+# 3. Empirical RP2040 ROSC min-entropy & sampling-delay sweep (SP 800-90B estimators)
+python tools/benchmarks/sp800_90b_entropy.py --port COM3 --delays 0 10 50 100 250 500 1000 --bytes 2048
 ```
 
-#### Empirical Benchmark Summary (RP2040 @ 125 MHz)
+#### Empirical Benchmark Summary (RP2040 @ 125 MHz, `benchmark_results_rp2040.json` — ATECC608B Active)
+*Note: In `benchmark_results_rp2040.json`, `qsac_random_bytes()` queried `atecc608b_random()` over I2C for every 32-byte chunk (43.90 ms / 5.49M cycles per 32B). As a result, ML-KEM-512 KeyGen (64B RNG) was 87.0% entropy-harvesting time and Encaps (32B RNG) was 74.3% entropy-harvesting time, whereas Decaps (0B RNG) took only 17.49 ms. Switching to `QSAC_RNG_HYBRID_DRBG` (seeded once, expanded via SHAKE-256) eliminates per-call I2C RNG stalls. See `docs/threat_model.md` for hardware isolation, secure boot prototype, and timing-assessment scope.*
 | Algorithm | Operation | Average Cycles | Latency (@ 125 MHz) | Peak Stack Usage |
 | :--- | :--- | :---: | :---: | :---: |
 | **ML-KEM-512** | KeyGen | 12,621,037 | 100.97 ms | 1,520 bytes |

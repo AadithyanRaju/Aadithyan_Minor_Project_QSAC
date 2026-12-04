@@ -79,6 +79,7 @@ typedef struct {
 } __attribute__((packed)) qsac_tvla_batch_t;
 
 void qsac_tvla_run_batch(uint8_t primitive_id, uint8_t class_id, uint32_t count, qsac_tvla_batch_t *out);
+void qsac_tvla_run_interleaved(uint8_t primitive_id, uint32_t count, qsac_tvla_batch_t *out_a, qsac_tvla_batch_t *out_b);
 
 #ifdef __cplusplus
 }

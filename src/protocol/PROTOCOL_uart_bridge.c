@@ -508,6 +508,22 @@ static void handle_rx_frame(uint8_t opcode, uint8_t seq, const uint8_t *payload,
             break;
         }
 
+        case OP_TVLA_INTERLEAVED: {
+            /* Payload: primitive_id (1B) + count (4B uint32_t LE) */
+            if (len < 5) {
+                int32_t err = QSAC_ERR_INVALID_PARAM;
+                send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));
+                return;
+            }
+            uint8_t prim_id = payload[0];
+            uint32_t count = (uint32_t)payload[1] | ((uint32_t)payload[2] << 8) |
+                             ((uint32_t)payload[3] << 16) | ((uint32_t)payload[4] << 24);
+            qsac_tvla_batch_t both[2];
+            qsac_tvla_run_interleaved(prim_id, count, &both[0], &both[1]);
+            send_frame(OP_TVLA_INTER_RESP, seq, (const uint8_t *)both, sizeof(both));
+            break;
+        }
+
         default: {
             int32_t err = QSAC_ERR_NOT_IMPLEMENTED;
             send_frame(OP_ERROR, seq, (const uint8_t *)&err, sizeof(err));

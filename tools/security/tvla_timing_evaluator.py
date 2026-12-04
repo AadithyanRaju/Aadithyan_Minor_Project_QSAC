@@ -19,7 +19,8 @@ from qsac_frame import (
     encode_frame, FrameDecoder,
     OP_PING, OP_PONG,
     OP_TVLA_REQUEST, OP_TVLA_SAMPLE,
-    OP_TVLA_BATCH, OP_TVLA_BATCH_RESP
+    OP_TVLA_BATCH, OP_TVLA_BATCH_RESP,
+    OP_TVLA_INTERLEAVED, OP_TVLA_INTER_RESP
 )
 from qsac_server import QsacHostServer
 
@@ -27,7 +28,7 @@ import subprocess
 
 def get_build_metadata() -> dict:
     try:
-        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+        commit = subprocess.check_output(["git", "describe", "--always", "--dirty"], text=True).strip()
     except Exception:
         commit = "unknown"
     return {
@@ -40,7 +41,7 @@ def get_build_metadata() -> dict:
 PRIMITIVES = [
     {"id": 0, "name": "ML-KEM-512 Decaps (Implicit Rej.)", "unit": "us", "trials": 1000, "expect_ct": True},
     {"id": 1, "name": "ML-DSA-44 Verify (Early-Exit OK)", "unit": "us", "trials": 200, "expect_ct": False},
-    {"id": 2, "name": "AES-256-GCM Decrypt (Verify-Then-Dec)", "unit": "us", "trials": 500, "expect_ct": False},
+    {"id": 2, "name": "AES-256-GCM Decrypt (Valid Tags)", "unit": "us", "trials": 1000, "expect_ct": True},
 ]
 
 class QsacTvlaEvaluator:
@@ -52,37 +53,30 @@ class QsacTvlaEvaluator:
         return self.server.connect()
 
     def run_tvla_for_primitive(self, prim_id: int, name: str, count: int):
-        print(f"\n── Probing TVLA: {name} (N = {count} per class, on-device Welford) ──")
+        print(f"\n── Probing TVLA: {name} (N = {count} per class, interleaved single-key) ──")
         batch_fmt = '<BBIddII'
         batch_sz = struct.calcsize(batch_fmt)
 
-        def collect_class(c_id: int, label: str):
-            self.server.ser.reset_input_buffer()
-            self.server.decoder.buffer.clear()
-            print(f"  {label}...", end="", flush=True)
-            self.server.send_frame(OP_TVLA_BATCH, struct.pack('<BBI', prim_id, c_id, count))
-            res = self.server.receive_frame(OP_TVLA_BATCH_RESP, timeout=60.0)
-            if not res or len(res[1]) < batch_sz:
-                print(" failed/timeout")
-                return None
-            p_id, rc_id, n, mean_us, m2_us, min_us, max_us = struct.unpack(batch_fmt, res[1][:batch_sz])
-            if p_id != prim_id or rc_id != c_id or n == 0:
-                print(" mismatched response")
-                return None
-            var_us = m2_us / (n - 1) if n > 1 else 0.0
-            print(f" done (N={n}, mean={mean_us:.2f} us, std={math.sqrt(var_us):.2f} us)")
-            return n, mean_us, var_us, min_us, max_us
-
-        a = collect_class(0, "1. Class A (Fixed / Valid Inputs)")
-        b = collect_class(1, "2. Class B (Random / Invalid Inputs)")
-        if not a or not b:
-            print(f"[-] Error: Insufficient samples collected for {name}")
+        self.server.ser.reset_input_buffer()
+        self.server.decoder.buffer.clear()
+        print("  Running interleaved Class A vs Class B...", end="", flush=True)
+        self.server.send_frame(OP_TVLA_INTERLEAVED, struct.pack('<BI', prim_id, count))
+        res = self.server.receive_frame(OP_TVLA_INTER_RESP, timeout=90.0)
+        if not res or len(res[1]) < 2 * batch_sz:
+            print(" failed/timeout")
             return None
 
-        n_a, mean_a, var_a, min_a, max_a = a
-        n_b, mean_b, var_b, min_b, max_b = b
+        p_a, c_a, n_a, mean_a, m2_a, min_a, max_a = struct.unpack(batch_fmt, res[1][:batch_sz])
+        p_b, c_b, n_b, mean_b, m2_b, min_b, max_b = struct.unpack(batch_fmt, res[1][batch_sz:2 * batch_sz])
+        if p_a != prim_id or p_b != prim_id or n_a == 0 or n_b == 0:
+            print(" mismatched response")
+            return None
+
+        var_a = m2_a / (n_a - 1) if n_a > 1 else 0.0
+        var_b = m2_b / (n_b - 1) if n_b > 1 else 0.0
         std_a = math.sqrt(var_a)
         std_b = math.sqrt(var_b)
+        print(f" done (A: {mean_a:.2f}±{std_a:.2f} us, B: {mean_b:.2f}±{std_b:.2f} us)")
         denom = math.sqrt((var_a / n_a) + (var_b / n_b)) if (var_a + var_b) > 0 else 1e-9
         t_stat = (mean_a - mean_b) / denom if denom != 0 else 0.0
         passed = abs(t_stat) < 4.5

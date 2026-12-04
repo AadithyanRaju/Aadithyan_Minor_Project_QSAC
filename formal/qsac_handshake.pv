@@ -1,0 +1,190 @@
+(* ============================================================================
+ * QSAC Hybrid Post-Quantum Handshake & Offline Capability Token Model (ProVerif)
+ * ============================================================================
+ * Models:
+ *   1. Ephemeral P-256 ECDH + Ephemeral ML-KEM-512
+ *   2. HKDF-SHA-256 combiner: K = hkdf(ss_ecdh, ss_kem, info)
+ *   3. Server authentication via ML-DSA-44 signature over transcript hash:
+ *      H = sha256(prefix || n_c || n_s || pk_ecdh_c || pk_ecdh_s || pk_kem || ct_kem)
+ *   4. Client key confirmation via AES-256-GCM(K, iv, "QSAC_CONFIRM", transcript)
+ *   5. Offline ML-DSA-44 capability token: (device_id, issued_at, expires_at, perms, nonce)
+ *   6. Hybrid resilience:
+ *      - Secret_BrokenECC: holds even when attacker learns all ECDH secrets
+ *      - Secret_BrokenKEM: holds even when attacker learns all ML-KEM secrets
+ * ============================================================================ *)
+
+free c : channel.
+
+(* Cryptographic primitives *)
+type key.
+type skey.
+type pkey.
+type kem_sk.
+type kem_pk.
+type kem_ct.
+type sig.
+type nonce.
+type devid.
+type perms.
+type timestamp.
+
+(* P-256 ECDH *)
+type G.
+const g : G.
+fun exp(G, skey) : G.
+equation forall x : skey, y : skey; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ML-KEM-512 (FIPS 203) *)
+fun kem_pk_of(kem_sk) : kem_pk.
+fun kem_enc(kem_pk, nonce) : kem_ct.
+fun kem_ss(kem_pk, nonce) : bitstring.
+fun kem_dec(kem_ct, kem_sk) : bitstring
+reduc forall sk : kem_sk, r : nonce;
+    kem_dec(kem_enc(kem_pk_of(sk), r), sk) = kem_ss(kem_pk_of(sk), r).
+
+(* ML-DSA-44 Signatures (FIPS 204) *)
+fun pk_of(skey) : pkey.
+fun sign(bitstring, skey) : sig.
+fun verify(bitstring, sig, pkey) : bool
+reduc forall m : bitstring, sk : skey;
+    verify(m, sign(m, sk), pk_of(sk)) = true.
+
+(* Hash, HKDF Combiner, and AEAD *)
+fun sha256(bitstring) : bitstring.
+fun hkdf_combine(G, bitstring) : key.
+fun aead_enc(bitstring, key, nonce, bitstring) : bitstring.
+fun aead_dec(bitstring, key, nonce, bitstring) : bitstring
+reduc forall m : bitstring, k : key, iv : nonce, aad : bitstring;
+    aead_dec(aead_enc(m, k, iv, aad), k, iv, aad) = m.
+
+const TRANSCRIPT_PREFIX : bitstring.
+const CONFIRM_MSG : bitstring.
+
+(* Replay cache table for token nonces *)
+table used_token_nonces(devid, nonce).
+
+(* Security Events *)
+event ServerResponds(pkey, key, bitstring).
+event ClientAccepts(pkey, key, bitstring).
+event TokenIssued(devid, timestamp, timestamp, perms, nonce).
+event DeviceAcceptsToken(devid, timestamp, timestamp, perms, nonce).
+
+(* Secrecy Queries:
+ * 1. Standard Dolev-Yao secrecy
+ * 2. Hybrid secrecy when ECDH is broken (ecdh_sk leaked)
+ * 3. Hybrid secrecy when ML-KEM is broken (kem_sk leaked) *)
+free secret_standard : bitstring [private].
+free secret_broken_ecc : bitstring [private].
+free secret_broken_kem : bitstring [private].
+
+query attacker(secret_standard).
+query attacker(secret_broken_ecc).
+query attacker(secret_broken_kem).
+
+(* Injective Server-to-Client Authentication & Transcript Integrity *)
+query pk_s : pkey, k : key, h : bitstring;
+    inj-event(ClientAccepts(pk_s, k, h)) ==> inj-event(ServerResponds(pk_s, k, h)).
+
+(* Offline Capability Token Unforgeability & Window/Device Binding *)
+query d : devid, iat : timestamp, exp_t : timestamp, p : perms, n : nonce;
+    event(DeviceAcceptsToken(d, iat, exp_t, p, n)) ==> event(TokenIssued(d, iat, exp_t, p, n)).
+
+(* Standard Client Process *)
+let Client(dev : devid, server_pk : pkey, auth_pk : pkey, valid_now : timestamp) =
+    new n_c : nonce;
+    new ecdh_sk_c : skey;
+    new kem_sk_c : kem_sk;
+    let ecdh_pk_c = exp(g, ecdh_sk_c) in
+    let kem_pk_c = kem_pk_of(kem_sk_c) in
+    out(c, (n_c, ecdh_pk_c, kem_pk_c));
+
+    in(c, (n_s : nonce, ecdh_pk_s : G, ct_kem : kem_ct, s_sig : sig));
+    let h = sha256((TRANSCRIPT_PREFIX, n_c, n_s, ecdh_pk_c, ecdh_pk_s, kem_pk_c, ct_kem)) in
+    if verify(h, s_sig, server_pk) = true then
+    let ss_ecdh = exp(ecdh_pk_s, ecdh_sk_c) in
+    let ss_kem = kem_dec(ct_kem, kem_sk_c) in
+    let k_sess = hkdf_combine(ss_ecdh, ss_kem) in
+    event ClientAccepts(server_pk, k_sess, h);
+
+    new iv : nonce;
+    out(c, (iv, aead_enc(CONFIRM_MSG, k_sess, iv, h)));
+    out(c, aead_enc(secret_standard, k_sess, iv, h));
+
+    (* Offline Token Verification (session-gated, device-bound, timestamp-checked) *)
+    in(c, (t_dev : devid, t_iat : timestamp, t_exp : timestamp, t_perm : perms, t_nonce : nonce, t_sig : sig));
+    if t_dev = dev then
+    if t_iat = valid_now then
+    if verify((t_dev, t_iat, t_exp, t_perm, t_nonce), t_sig, auth_pk) = true then
+    insert used_token_nonces(t_dev, t_nonce);
+    event DeviceAcceptsToken(t_dev, t_iat, t_exp, t_perm, t_nonce).
+
+(* Hybrid Resilience Sub-processes: Leak ECDH secret OR Leak ML-KEM secret *)
+let Client_BrokenECC(server_pk : pkey) =
+    new n_c : nonce;
+    new ecdh_sk_c : skey;
+    new kem_sk_c : kem_sk;
+    (* Attacker learns classical ECDH private key *)
+    out(c, ecdh_sk_c);
+    let ecdh_pk_c = exp(g, ecdh_sk_c) in
+    let kem_pk_c = kem_pk_of(kem_sk_c) in
+    out(c, (n_c, ecdh_pk_c, kem_pk_c));
+    in(c, (n_s : nonce, ecdh_pk_s : G, ct_kem : kem_ct, s_sig : sig));
+    let h = sha256((TRANSCRIPT_PREFIX, n_c, n_s, ecdh_pk_c, ecdh_pk_s, kem_pk_c, ct_kem)) in
+    if verify(h, s_sig, server_pk) = true then
+    let k_sess = hkdf_combine(exp(ecdh_pk_s, ecdh_sk_c), kem_dec(ct_kem, kem_sk_c)) in
+    new iv : nonce;
+    out(c, aead_enc(secret_broken_ecc, k_sess, iv, h)).
+
+let Client_BrokenKEM(server_pk : pkey) =
+    new n_c : nonce;
+    new ecdh_sk_c : skey;
+    new kem_sk_c : kem_sk;
+    (* Attacker learns ML-KEM private key *)
+    out(c, kem_sk_c);
+    let ecdh_pk_c = exp(g, ecdh_sk_c) in
+    let kem_pk_c = kem_pk_of(kem_sk_c) in
+    out(c, (n_c, ecdh_pk_c, kem_pk_c));
+    in(c, (n_s : nonce, ecdh_pk_s : G, ct_kem : kem_ct, s_sig : sig));
+    let h = sha256((TRANSCRIPT_PREFIX, n_c, n_s, ecdh_pk_c, ecdh_pk_s, kem_pk_c, ct_kem)) in
+    if verify(h, s_sig, server_pk) = true then
+    let k_sess = hkdf_combine(exp(ecdh_pk_s, ecdh_sk_c), kem_dec(ct_kem, kem_sk_c)) in
+    new iv : nonce;
+    out(c, aead_enc(secret_broken_kem, k_sess, iv, h)).
+
+(* Server / Gateway Process *)
+let Server(server_sk : skey, auth_sk : skey, dev : devid, valid_now : timestamp, valid_exp : timestamp) =
+    in(c, (n_c : nonce, ecdh_pk_c : G, kem_pk_c : kem_pk));
+    new n_s : nonce;
+    new ecdh_sk_s : skey;
+    new kem_r : nonce;
+    let ecdh_pk_s = exp(g, ecdh_sk_s) in
+    let ct_kem = kem_enc(kem_pk_c, kem_r) in
+    let ss_kem = kem_ss(kem_pk_c, kem_r) in
+    let ss_ecdh = exp(ecdh_pk_c, ecdh_sk_s) in
+    let k_sess = hkdf_combine(ss_ecdh, ss_kem) in
+    let h = sha256((TRANSCRIPT_PREFIX, n_c, n_s, ecdh_pk_c, ecdh_pk_s, kem_pk_c, ct_kem)) in
+    let s_sig = sign(h, server_sk) in
+    event ServerResponds(pk_of(server_sk), k_sess, h);
+    out(c, (n_s, ecdh_pk_s, ct_kem, s_sig));
+
+    new t_perm : perms;
+    new t_nonce : nonce;
+    event TokenIssued(dev, valid_now, valid_exp, t_perm, t_nonce);
+    out(c, (dev, valid_now, valid_exp, t_perm, t_nonce,
+            sign((dev, valid_now, valid_exp, t_perm, t_nonce), auth_sk))).
+
+process
+    new server_sk : skey;
+    new auth_sk : skey;
+    new dev_a : devid;
+    new t_now : timestamp;
+    new t_exp : timestamp;
+    let server_pk = pk_of(server_sk) in
+    let auth_pk = pk_of(auth_sk) in
+    out(c, (server_pk, auth_pk, dev_a, t_now, t_exp));
+    (
+        (!Client(dev_a, server_pk, auth_pk, t_now)) |
+        (!Client_BrokenECC(server_pk)) |
+        (!Client_BrokenKEM(server_pk)) |
+        (!Server(server_sk, auth_sk, dev_a, t_now, t_exp))
+    )

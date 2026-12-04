@@ -35,6 +35,8 @@ OP_SYNC_TIME         = 0x12
 OP_SYNC_TIME_RESP    = 0x92
 OP_TVLA_BATCH        = 0x13
 OP_TVLA_BATCH_RESP   = 0x93
+OP_TVLA_INTERLEAVED  = 0x14
+OP_TVLA_INTER_RESP   = 0x94
 OP_ERROR             = 0xFF
 
 def crc16_ccitt(data: bytes) -> int:

@@ -185,6 +185,7 @@ elseif(QSAC_TARGET_PICO)
     # Use Pico-specific HAL, crypto backend, ATECC608B driver, and crypto libraries
     list(APPEND QSAC_SOURCES
         src/crypto/atecc608b.c
+        src/crypto/drbg.c
         src/crypto/pico_crypto_backend.c
         src/crypto/sha256.c
         src/crypto/sha3.c

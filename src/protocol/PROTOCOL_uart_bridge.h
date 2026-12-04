@@ -41,6 +41,8 @@
 #define OP_SYNC_TIME_RESP    0x92
 #define OP_TVLA_BATCH        0x13
 #define OP_TVLA_BATCH_RESP   0x93
+#define OP_TVLA_INTERLEAVED  0x14
+#define OP_TVLA_INTER_RESP   0x94
 #define OP_ERROR             0xFF
 
 /**

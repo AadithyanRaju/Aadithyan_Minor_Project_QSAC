@@ -12,7 +12,8 @@ void kyber_polyvec_compress_du(uint8_t r[KYBER_POLYVECCOMPRESSEDBYTES_DU], const
         for (size_t j = 0; j < KYBER_N / 4; ++j) {
             for (size_t k = 0; k < 4; ++k) {
                 uint32_t d0 = (uint32_t)kyber_freeze(a->vec[i].coeffs[4 * j + k]);
-                t[k] = (uint16_t)((((d0 << 10) + KYBER_Q / 2) / KYBER_Q) & 0x3FF);
+                /* KyberSlash fix: division-free 64-bit multiply-and-shift for d=10 */
+                t[k] = (uint16_t)((((((uint64_t)d0 << 10) + 1665ULL) * 1290167ULL) >> 32) & 0x3FFULL);
             }
             r[320 * i + 5 * j + 0] = (uint8_t)(t[0] >> 0);
             r[320 * i + 5 * j + 1] = (uint8_t)((t[0] >> 8) | (t[1] << 2));

@@ -15,7 +15,8 @@ void kyber_poly_compress(uint8_t r[KYBER_POLYCOMPRESSEDBYTES_DV], const poly *a)
     for (size_t i = 0; i < KYBER_N / 8; ++i) {
         for (size_t j = 0; j < 8; ++j) {
             uint32_t d0 = (uint32_t)kyber_freeze(a->coeffs[8 * i + j]);
-            t[j] = (uint8_t)((((d0 << 4) + KYBER_Q / 2) / KYBER_Q) & 15);
+            /* KyberSlash fix: division-free multiply-and-shift for d=4 */
+            t[j] = (uint8_t)(((((d0 << 4) + 1665u) * 80635u) >> 28) & 15u);
         }
         r[4 * i + 0] = t[0] | (t[1] << 4);
         r[4 * i + 1] = t[2] | (t[3] << 4);
@@ -68,7 +69,8 @@ void kyber_poly_tomsg(uint8_t msg[KYBER_INDCPA_MSGBYTES], const poly *a) {
         msg[i] = 0;
         for (size_t j = 0; j < 8; ++j) {
             uint32_t t = (uint32_t)kyber_freeze(a->coeffs[8 * i + j]);
-            t = (((t << 1) + KYBER_Q / 2) / KYBER_Q) & 1;
+            /* KyberSlash fix: division-free multiply-and-shift for d=1 */
+            t = ((((t << 1) + 1665u) * 80635u) >> 28) & 1u;
             msg[i] |= (uint8_t)(t << j);
         }
     }
