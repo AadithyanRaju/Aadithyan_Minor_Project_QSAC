@@ -1,0 +1,28 @@
+# tests/run_handshake_negative.sh, host build of commit eb586cb, 2026-12-31, gcc (Ubuntu 15.3.0-4ubuntu1) 15.3.0
+# Software only (ML-KEM/ML-DSA reference code, original P-256). ATECC608B not tested.
+[CRYPTO-PICO] ATECC608B feature switch DISABLED; operating in software emulation
+both | valid handshake | accept, equal keys | 20/20 as expected (last status 0) | PASS
+device | ML-DSA signature changed | reject | 20/20 as expected (last status -4) | PASS
+device | gateway nonce changed | reject | 20/20 as expected (last status -4) | PASS
+device | gateway ECDH key changed, not re-signed | reject | 20/20 as expected (last status -4) | PASS
+device | ML-KEM ciphertext changed | reject | 20/20 as expected (last status -4) | PASS
+device | device nonce changed in transit | reject | 20/20 as expected (last status -4) | PASS
+device | incorrect trust anchor | reject | 20/20 as expected (last status -4) | PASS
+device | ServerHello replayed into a new session | reject | 20/20 as expected (last status -4) | PASS
+device | ServerHello replayed into its own finished session | reject, session unchanged | 20/20 as expected (last status -1) | PASS
+gateway | Finished tag changed | reject | 20/20 as expected (last status -4) | PASS
+gateway | Finished ciphertext changed | reject | 20/20 as expected (last status -4) | PASS
+gateway | Finished IV changed | reject | 20/20 as expected (last status -4) | PASS
+gateway | Finished from another session | reject | 20/20 as expected (last status -4) | PASS
+device | P-256: one bit of point changed, validly signed | reject | 20/20 as expected (last status -2) | PASS
+gateway | P-256: one bit of point changed, in ClientHello | reject | 20/20 as expected (last status -2) | PASS
+device | P-256: point (0,0), validly signed | reject | 20/20 as expected (last status -2) | PASS
+gateway | P-256: point (0,0), in ClientHello | reject | 20/20 as expected (last status -2) | PASS
+device | P-256: all bytes 0xFF, validly signed | reject | 20/20 as expected (last status -2) | PASS
+gateway | P-256: all bytes 0xFF, in ClientHello | reject | 20/20 as expected (last status -2) | PASS
+device | P-256: non-canonical x = p (same residue as valid x = 0), validly signed | reject | 0/20 as expected (last status 0) | FAIL
+gateway | P-256: non-canonical x = p (same residue as valid x = 0), in ClientHello | reject | 0/20 as expected (last status 0) | FAIL
+device | P-256: random 64 bytes, validly signed | reject | 20/20 as expected (last status -2) | PASS
+gateway | P-256: random 64 bytes, in ClientHello | reject | 20/20 as expected (last status -2) | PASS
+device | control: untouched ServerHello, re-signed | accept | 20/20 as expected (last status 0) | PASS
+24 cases, 2 failed

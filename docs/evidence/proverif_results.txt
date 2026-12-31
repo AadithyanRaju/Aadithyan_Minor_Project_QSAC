@@ -1,0 +1,41 @@
+# ProVerif 2.05, 2026-12-31
+## formal/qsac_handshake.pv
+RESULT not attacker(secret_standard[]) is true.
+RESULT not attacker(secret_broken_ecc[]) is true.
+RESULT not attacker(secret_broken_kem[]) is true.
+RESULT inj-event(ClientAccepts(pk_s,k,h_4)) ==> inj-event(ServerResponds(pk_s,k,h_4)) is true.
+RESULT event(DeviceAcceptsToken(d,iat,exp_t,p,n)) ==> event(TokenIssued(d,iat,exp_t,p,n)) is true.
+## formal/qsac_table_x.pv
+RESULT not (event(DeviceAccepts(p,k_5,t_5)) && event(GatewayAccepts(k_5,t_5))) is false.
+RESULT not attacker_p1(s_none[]) is true.
+RESULT not attacker_p1(s_ecdh[]) is true.
+RESULT not attacker_p1(s_kem[]) is true.
+RESULT not attacker_p1(s_both[]) is false.
+RESULT inj-event(DeviceAccepts(p,k_5,t_5)) ==> inj-event(GatewayResponds(p,k_5,t_5)) is true.
+RESULT event(GatewayAccepts(k_5,t_5)) ==> event(DeviceFinished(k_5,t_5)) is false.
+## recovered original model (qsac_hs.pvl)
+### base
+RESULT not event(ServerAccept(t_2,k_2)) is false.
+RESULT not attacker(secretC[]) is true.
+RESULT inj-event(ClientAccept(t_2,k_2)) ==> inj-event(ServerSigned(t_2,k_2)) is true.
+RESULT event(ServerAccept(t_2,k_2)) ==> event(ClientAccept(t_2,k_2)) is false.
+### dh_broken
+RESULT not event(ServerAccept(t_2,k_2)) is false.
+RESULT not attacker(secretC[]) is true.
+RESULT inj-event(ClientAccept(t_2,k_2)) ==> inj-event(ServerSigned(t_2,k_2)) is true.
+RESULT event(ServerAccept(t_2,k_2)) ==> event(ClientAccept(t_2,k_2)) is false.
+### kem_broken
+RESULT not event(ServerAccept(t_2,k_2)) is false.
+RESULT not attacker(secretC[]) is true.
+RESULT inj-event(ClientAccept(t_2,k_2)) ==> inj-event(ServerSigned(t_2,k_2)) is true.
+RESULT event(ServerAccept(t_2,k_2)) ==> event(ClientAccept(t_2,k_2)) is false.
+### both_broken
+RESULT not event(ServerAccept(t_2,k_2)) is false.
+RESULT not attacker(secretC[]) is false.
+RESULT inj-event(ClientAccept(t_2,k_2)) ==> inj-event(ServerSigned(t_2,k_2)) is true.
+RESULT event(ServerAccept(t_2,k_2)) ==> event(ClientAccept(t_2,k_2)) is false.
+### fs_sig_key_leak
+RESULT not event(ServerAccept(t_2,k_2)) is false.
+RESULT not attacker_p1(secretC[]) is true.
+RESULT inj-event(ClientAccept(t_2,k_2)) ==> inj-event(ServerSigned(t_2,k_2)) is true.
+RESULT event(ServerAccept(t_2,k_2)) ==> event(ClientAccept(t_2,k_2)) is false.

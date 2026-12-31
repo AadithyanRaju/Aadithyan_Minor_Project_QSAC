@@ -1,0 +1,88 @@
+(* Compromise, reachability and authentication checks for the hybrid handshake.
+ *
+ * Written on 31 December 2026 from the implemented message flow because
+ * qsac_handshake.pv has no queries for reachability, joint disclosure, later
+ * signing-key compromise or device authentication. It is an independent
+ * cross-check of the paper's original model (paper/ram-latency/proverif).
+ *
+ * Compromise events:
+ *   ecdh / kem / both : the device's ephemeral private key(s) are published
+ *                       before its ClientHello.
+ *   later             : the gateway signing key is published in phase 1. The
+ *                       protocol runs in phase 0 only.
+ * Trust anchor: the device holds the genuine gateway key from the start.
+ * Not modelled: invalid curve points, side channels, weak randomness. *)
+free c : channel.
+type skey. type pkey. type G. type kem_sk. type kem_pk. type kem_ct. type nonce. type key.
+
+const g : G.
+fun exp(G, skey) : G.
+equation forall x : skey, y : skey; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun kpk(kem_sk) : kem_pk.
+fun kenc(kem_pk, nonce) : kem_ct.
+fun kss(kem_pk, nonce) : bitstring.
+reduc forall sk : kem_sk, r : nonce; kdec(kenc(kpk(sk), r), sk) = kss(kpk(sk), r).
+fun pk(skey) : pkey.
+fun sign(bitstring, skey) : bitstring.
+reduc forall m : bitstring, sk : skey; checksign(sign(m, sk), pk(sk)) = m.
+fun h(bitstring) : bitstring.
+fun hkdf(G, bitstring) : key.
+fun aenc(bitstring, key, nonce) : bitstring.
+reduc forall m : bitstring, k : key, iv : nonce; adec(aenc(m, k, iv), k, iv) = m.
+const label : bitstring.
+
+free s_none, s_ecdh, s_kem, s_both : bitstring [private].
+event DeviceAccepts(pkey, key, bitstring).
+event GatewayResponds(pkey, key, bitstring).
+event DeviceFinished(key, bitstring).
+event GatewayAccepts(key, bitstring).
+
+(* Reachability: one session in which both ends accept with the same key and
+ * transcript. ProVerif reports "false" (a trace exists) when it is reachable. *)
+query p : pkey, k : key, t : bitstring;
+  event(DeviceAccepts(p, k, t)) && event(GatewayAccepts(k, t)).
+query attacker(s_none).
+query attacker(s_ecdh).
+query attacker(s_kem).
+query attacker(s_both).
+query p : pkey, k : key, t : bitstring;
+  inj-event(DeviceAccepts(p, k, t)) ==> inj-event(GatewayResponds(p, k, t)).
+query k : key, t : bitstring; event(GatewayAccepts(k, t)) ==> event(DeviceFinished(k, t)).
+
+let Rest(spk : pkey, nc : nonce, a : skey, d : kem_sk, app : bitstring) =
+  out(c, (nc, exp(g, a), kpk(d)));
+  in(c, (ns : nonce, B : G, ct : kem_ct, sg : bitstring));
+  let t = h((label, nc, ns, exp(g, a), B, kpk(d), ct)) in
+  if checksign(sg, spk) = t then
+  let k = hkdf(exp(B, a), kdec(ct, d)) in
+  event DeviceAccepts(spk, k, t);
+  new iv : nonce; new iv2 : nonce;
+  event DeviceFinished(k, t);
+  out(c, (iv, aenc(t, k, iv)));
+  (* Application data under the same key, as implemented. *)
+  out(c, (iv2, aenc(app, k, iv2))).
+
+let Device(spk : pkey) =
+  new nc : nonce; new a : skey; new d : kem_sk; Rest(spk, nc, a, d, s_none).
+let DeviceEcdh(spk : pkey) =
+  new nc : nonce; new a : skey; new d : kem_sk; out(c, a); Rest(spk, nc, a, d, s_ecdh).
+let DeviceKem(spk : pkey) =
+  new nc : nonce; new a : skey; new d : kem_sk; out(c, d); Rest(spk, nc, a, d, s_kem).
+let DeviceBoth(spk : pkey) =
+  new nc : nonce; new a : skey; new d : kem_sk; out(c, (a, d)); Rest(spk, nc, a, d, s_both).
+
+let Gateway(ssk : skey) =
+  in(c, (nc : nonce, A : G, ek : kem_pk));
+  new ns : nonce; new b : skey; new r : nonce;
+  let ct = kenc(ek, r) in
+  let k = hkdf(exp(A, b), kss(ek, r)) in
+  let t = h((label, nc, ns, A, exp(g, b), ek, ct)) in
+  event GatewayResponds(pk(ssk), k, t);
+  out(c, (ns, exp(g, b), ct, sign(t, ssk)));
+  in(c, (iv : nonce, fin : bitstring));
+  if adec(fin, k, iv) = t then event GatewayAccepts(k, t).
+
+process
+  new ssk : skey; out(c, pk(ssk));
+  ( !Device(pk(ssk)) | !DeviceEcdh(pk(ssk)) | !DeviceKem(pk(ssk)) | !DeviceBoth(pk(ssk))
+  | !Gateway(ssk) | (phase 1; out(c, ssk)) )
