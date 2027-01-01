@@ -1,0 +1,517 @@
+diff -ruN ./CMakeLists.txt /home/aadithyan/github/qsac_day4_work/CMakeLists.txt
+--- ./CMakeLists.txt	2026-12-31 18:17:18.053435702 +0530
++++ /home/aadithyan/github/qsac_day4_work/CMakeLists.txt	2026-12-31 18:22:38.105565194 +0530
+@@ -15,6 +15,7 @@
+ option(QSAC_DEVICE_ONLY       "Device-role image: no ML-DSA signing (measurement build)" OFF)
+ option(QSAC_BUILD_MEMBENCH    "Build the RAM/latency measurement firmware (qsac_membench)" ON)
+ option(QSAC_MEMBENCH_STACK16K "qsac_membench: explicit 16 KiB main stack in its own RAM region" OFF)
++option(QSAC_MEMBENCH_PHASES   "qsac_membench: direct per-primitive handshake timing and valid/invalid cases (host commands I, N)" OFF)
+ option(QSAC_MEMBENCH_ENERGY   "qsac_membench: INA219 energy-per-handshake mode (host command E)" OFF)
+ 
+ # The Pico SDK must choose the cross-compiler before project() enables C.
+@@ -324,6 +325,11 @@
+         target_compile_definitions(qsac_membench PRIVATE PICO_STACK_SIZE=0x4000 PICO_CORE1_STACK_SIZE=0x800 QSAC_MEMBENCH_STACK16K=1)
+         pico_add_linker_script_override_path(qsac_membench ${CMAKE_CURRENT_LIST_DIR}/tools/linker/stack16k GLOB_FILES)
+     endif()
++    if(QSAC_MEMBENCH_PHASES)
++        target_compile_definitions(qsac_membench PRIVATE QSAC_MEMBENCH_PHASES=1)
++        target_link_options(qsac_membench PRIVATE
++            -Wl,--wrap=qsac_ecc_keygen -Wl,--wrap=qsac_mlkem_keygen -Wl,--wrap=qsac_mldsa_verify -Wl,--wrap=qsac_ecdh -Wl,--wrap=qsac_mlkem_decaps -Wl,--wrap=qsac_random_bytes -Wl,--wrap=qsac_sha256 -Wl,--wrap=qsac_hkdf_combine -Wl,--wrap=qsac_aes_gcm_encrypt)
++    endif()
+     if(QSAC_MEMBENCH_ENERGY)
+         target_sources(qsac_membench PRIVATE src/hal/ina219.c src/benchmarks/energy_sampler.c)
+         target_compile_definitions(qsac_membench PRIVATE QSAC_MEMBENCH_ENERGY=1)
+diff -ruN ./src/benchmarks/membench_main.c /home/aadithyan/github/qsac_day4_work/src/benchmarks/membench_main.c
+--- ./src/benchmarks/membench_main.c	2026-12-31 18:17:18.051833366 +0530
++++ /home/aadithyan/github/qsac_day4_work/src/benchmarks/membench_main.c	2026-12-31 18:22:38.105311466 +0530
+@@ -1753,6 +1753,10 @@
+ }
+ #endif /* QSAC_MEMBENCH_ENERGY */
+ 
++#if defined(QSAC_MEMBENCH_PHASES)
++#include "phase_timing.inc"
++#endif
++
+ int main(void)
+ {
+     restart_test_hook(); /* must run before any other initialisation */
+@@ -1816,16 +1820,37 @@
+             }
+             continue;
+         }
++#if defined(QSAC_MEMBENCH_PHASES)
++        if (ch == 'I' || ch == 'N') {
++            int d = getchar_timeout_us(200000);
++            if (d >= '0' && d <= '9') {
++                printf("#BEGIN\n");
++                rs_begin_cmd();
++                ensure_init();
++                print_info();
++                if (ch == 'I') {
++                    phase_direct(d == '0' ? 4u : 50u * (uint32_t)(d - '0'));
++                } else {
++                    phase_negative(d == '0' ? 1u : (uint32_t)(d - '0'));
++                }
++                printf("#INFO,fail_count,%d\n", g_fail_count);
++                rs_end_cmd();
++                printf("#DONE\n");
++                out_flush();
++            }
++            continue;
++        }
++#endif
+ #if defined(QSAC_MEMBENCH_ENERGY)
+         if (ch == 'E' || ch == 'F') {
+             int d = getchar_timeout_us(200000);
+-            if (d >= '0' && d <= '9') {
++            if ((d >= '0' && d <= '9') || (ch == 'E' && d == 'A')) { /* EA: 50 sessions */
+                 printf("#BEGIN\n");
+                 ensure_init();
+                 print_info();
+                 g_cmd_fail_start = g_fail_count;
+                 if (ch == 'E') {
+-                    phase_energy(d == '0' ? 2u : 5u * (uint32_t)(d - '0'));
++                    phase_energy(d == 'A' ? 50u : d == '0' ? 2u : 5u * (uint32_t)(d - '0'));
+                 } else {
+                     phase_energy_functions(d == '0' ? 1u : (uint32_t)(d - '0'));
+                 }
+diff -ruN ./src/benchmarks/phase_timing.inc /home/aadithyan/github/qsac_day4_work/src/benchmarks/phase_timing.inc
+--- ./src/benchmarks/phase_timing.inc	1970-01-01 05:30:00.000000000 +0530
++++ /home/aadithyan/github/qsac_day4_work/src/benchmarks/phase_timing.inc	2026-12-31 18:22:38.092385743 +0530
+@@ -0,0 +1,327 @@
++/* Included by membench_main.c when QSAC_MEMBENCH_PHASES is set.
++ *
++ * Host command 'I' + digit d: direct per-primitive timing inside the
++ * handshake, 50*d sessions per configuration (d = 0 -> 4).
++ * Host command 'N' + digit d: valid/invalid handshake cases on the board,
++ * d rounds per case (d = 0 -> 1).
++ *
++ * The timers sit in linker wrappers (--wrap) around the crypto API, so the
++ * protocol and crypto sources are the ones used for the other tables. Only
++ * the outermost wrapped call is recorded. Even sessions record, odd sessions
++ * do not, which gives a paired estimate of the recording cost; the 'S'
++ * command of a build without the wrappers is the uninstrumented reference. */
++
++enum { PH_EC_KG, PH_KEM_KG, PH_DSA_VER, PH_EC_SS, PH_KEM_DEC, PH_RNG, PH_SHA, PH_HKDF, PH_AES, PH_COUNT };
++static uint64_t ph_cyc[PH_COUNT];
++static uint32_t ph_calls[PH_COUNT];
++static volatile bool ph_on;
++static volatile int ph_depth;
++
++#define PH_WRAP(id, name, params, args)                          \
++    qsac_status_t __real_##name params;                          \
++    qsac_status_t __wrap_##name params;                          \
++    qsac_status_t __wrap_##name params                           \
++    {                                                            \
++        if (!ph_on || ph_depth) {                                \
++            return __real_##name args;                           \
++        }                                                        \
++        ph_depth = 1;                                            \
++        uint64_t c0 = cyc_now();                                 \
++        qsac_status_t st = __real_##name args;                   \
++        ph_cyc[id] += cyc_now() - c0;                            \
++        ph_calls[id]++;                                          \
++        ph_depth = 0;                                            \
++        return st;                                               \
++    }
++
++PH_WRAP(PH_EC_KG, qsac_ecc_keygen, (uint32_t k, uint8_t *pub), (k, pub))
++PH_WRAP(PH_KEM_KG, qsac_mlkem_keygen, (uint8_t *pk, uint8_t *sk), (pk, sk))
++PH_WRAP(PH_DSA_VER, qsac_mldsa_verify, (const uint8_t *pk, const uint8_t *m, size_t n, const uint8_t *s), (pk, m, n, s))
++PH_WRAP(PH_EC_SS, qsac_ecdh, (uint32_t k, const uint8_t *p, uint8_t *o), (k, p, o))
++PH_WRAP(PH_KEM_DEC, qsac_mlkem_decaps, (const uint8_t *sk, const uint8_t *ct, uint8_t *ss), (sk, ct, ss))
++PH_WRAP(PH_RNG, qsac_random_bytes, (uint8_t *b, size_t n), (b, n))
++PH_WRAP(PH_SHA, qsac_sha256, (const uint8_t *d, size_t n, uint8_t *h), (d, n, h))
++PH_WRAP(PH_HKDF, qsac_hkdf_combine, (const uint8_t *a, const uint8_t *b, const uint8_t *i, size_t n, uint8_t *k), (a, b, i, n, k))
++PH_WRAP(PH_AES, qsac_aes_gcm_encrypt,
++        (const uint8_t *k, const uint8_t *iv, const uint8_t *a, size_t an, const uint8_t *p, size_t pn, uint8_t *c, uint8_t *t),
++        (k, iv, a, an, p, pn, c, t))
++
++/* Gateway steps always run with the optimised P-256 to save time; they are
++ * outside every timed interval. The device keeps the P-256 under test. */
++static void ph_gateway(void (*fn)(void))
++{
++    uint8_t keep = g_qsac_p256_impl;
++    bool on = ph_on;
++    ph_on = false;
++    g_qsac_p256_impl = 1;
++    fn();
++    g_qsac_p256_impl = keep;
++    ph_on = on;
++}
++
++static const char *const ph_bk[] = { "orig", "opt", "hw" };
++static const char *const ph_lv[] = { "ref", "compact", "compactmin" };
++
++static void phase_direct(uint32_t n_sessions)
++{
++    const qsac_pqc_impl_t impls[] = { QSAC_PQC_IMPL_REF, QSAC_PQC_IMPL_COMPACT, QSAC_PQC_IMPL_COMPACT_MIN };
++    atecc608b_set_fast_io(true);
++    hal_i2c_init(400000);
++    g_qsac_keccak_impl = 0;
++    qsac_set_rng_strategy(QSAC_RNG_HYBRID_DRBG);
++    qsac_pqc_set_impl(QSAC_PQC_IMPL_REF);
++    qsac_mldsa_keygen(srv_dsa_pk, srv_dsa_sk);
++    printf("#INFO,phase_columns,backend,lattice,session,recorded,hello,process,"
++           "ec_kg,kem_kg,dsa_ver,ec_ss,kem_dec,rng,sha,hkdf,aes,calls,ok\n");
++    for (int lv = 0; lv < 3; lv++) {
++        for (int bk = 0; bk < 3; bk++) {
++            g_qsac_p256_impl = (bk == 1) ? 1 : 0;
++            g_cli_slot = (bk == 2) ? QSAC_ECC_SLOT_HW_EPHEMERAL : CLI_SLOT;
++            qsac_pqc_set_impl(impls[lv]);
++            uint32_t good = 0;
++            for (uint32_t i = 0; i < n_sessions; i++) {
++                memset(ph_cyc, 0, sizeof(ph_cyc));
++                memset(ph_calls, 0, sizeof(ph_calls));
++                ph_on = (i & 1u) == 0;
++                bool rec = ph_on;
++                uint64_t c0 = cyc_now();
++                op_hs_client_hello();
++                uint64_t c1 = cyc_now();
++                int ok = hs_status == QSAC_OK;
++                ph_gateway(op_hs_server);
++                ok &= hs_status == QSAC_OK;
++                uint64_t c2 = cyc_now();
++                op_hs_client_finish();
++                uint64_t c3 = cyc_now();
++                ph_on = false;
++                ok &= hs_status == QSAC_OK;
++                op_hs_server_finish();
++                ok &= hs_status == QSAC_OK && memcmp(hs_c.session_key, hs_s.session_key, 32) == 0;
++                good += ok ? 1u : 0u;
++                printf("I,%s,%s,%lu,%d,%llu,%llu", ph_bk[bk], ph_lv[lv], (unsigned long)i, rec ? 1 : 0,
++                       (unsigned long long)(c1 - c0), (unsigned long long)(c3 - c2));
++                uint32_t calls = 0;
++                for (int k = 0; k < PH_COUNT; k++) {
++                    printf(",%llu", (unsigned long long)ph_cyc[k]);
++                    calls += ph_calls[k];
++                }
++                printf(",%lu,%d\n", (unsigned long)calls, ok);
++                out_flush();
++            }
++            char tn[64];
++            snprintf(tn, sizeof(tn), "phase_sessions_%s_%s", ph_bk[bk], ph_lv[lv]);
++            test_result(tn, good == n_sessions);
++        }
++    }
++    g_cli_slot = CLI_SLOT;
++    g_qsac_p256_impl = 0;
++    qsac_pqc_set_impl(QSAC_PQC_IMPL_REF);
++    atecc608b_set_fast_io(false);
++    hal_i2c_init(QSAC_I2C_DEFAULT_BAUDRATE);
++}
++
++/* ------------------------------------------------------------------ */
++/* Valid and invalid cases. V,<backend>,<side>,<case>,<expected>,       */
++/*   <as expected>,<rounds>,<last status>                              */
++/* Only the ECDH backend varies; the lattice code is 'compact'.         */
++/* The device path of 'hw' is the ATECC608B; its gateway is software.   */
++/* ------------------------------------------------------------------ */
++static struct {
++    qsac_handshake_client_ctx_t c;
++    qsac_handshake_server_ctx_t s;
++    qsac_client_hello_t ch;
++    qsac_server_hello_t sh;
++    qsac_client_finished_t fin;
++} nx;
++static qsac_server_hello_t nx_old_sh;
++static qsac_client_finished_t nx_old_fin;
++static uint8_t nx_other_pk[QSAC_MLDSA_PUBKEY_SIZE];
++static uint8_t nx_buf[2100];
++
++static const uint8_t NX_P[32] = {
++    0xff,0xff,0xff,0xff,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,
++    0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff };
++static const uint8_t NX_SQRT_B[32] = { /* (0, sqrt b) is on the curve */
++    0x66,0x48,0x5c,0x78,0x0e,0x2f,0x83,0xd7,0x24,0x33,0xbd,0x5d,0x84,0xa0,0x6b,0xb6,
++    0x54,0x1c,0x2a,0xf3,0x1d,0xae,0x87,0x17,0x28,0xbf,0x85,0x6a,0x17,0x4f,0x93,0xf4 };
++
++static void nx_flip(uint8_t *p, size_t len, uint32_t r)
++{
++    size_t i = r == 0 ? 0 : r == 1 ? len - 1 : (r * 7919u) % len;
++    p[i] ^= (uint8_t)(1u << (r & 7u));
++}
++static void nx_point(uint8_t *pt, int kind, uint32_t r)
++{
++    switch (kind) {
++    case 0: nx_flip(pt, 64, r); break;
++    case 1: memset(pt, 0, 64); break;
++    case 2: memset(pt, 0xff, 64); break;
++    case 3: memcpy(pt, NX_P, 32); memcpy(pt + 32, NX_SQRT_B, 32); break;
++    case 4: memset(pt, 0, 32); memcpy(pt + 32, NX_SQRT_B, 32); break;
++    default: fill_det(pt, 64); break;
++    }
++}
++static int nx_hello(void)
++{
++    return qsac_handshake_client_init(&nx.c, g_cli_slot) == QSAC_OK &&
++           qsac_handshake_client_create_hello(&nx.c, &nx.ch) == QSAC_OK;
++}
++static qsac_status_t nx_respond(void)
++{
++    uint8_t keep = g_qsac_p256_impl;
++    if (g_cli_slot == QSAC_ECC_SLOT_HW_EPHEMERAL) {
++        g_qsac_p256_impl = 1;
++    }
++    qsac_status_t st = qsac_handshake_server_process_hello_and_respond(&nx.s, SRV_SLOT, srv_dsa_sk, &nx.ch, &nx.sh);
++    g_qsac_p256_impl = keep;
++    return st;
++}
++static qsac_status_t nx_process(const uint8_t *pk)
++{
++    return qsac_handshake_client_process_server_hello(&nx.c, pk, &nx.sh, &nx.fin);
++}
++static qsac_status_t nx_finish(void) { return qsac_handshake_server_process_finished(&nx.s, &nx.fin); }
++/* Sign the modified transcript as the genuine gateway: isolates the point check. */
++static int nx_resign(void)
++{
++    static const char label[] = "QSAC-TRANSCRIPT-v1:";
++    uint8_t h[32];
++    size_t n = 0;
++#define NX_ADD(p, l) do { memcpy(nx_buf + n, (p), (l)); n += (l); } while (0)
++    NX_ADD(label, sizeof(label) - 1);
++    NX_ADD(nx.ch.client_nonce, QSAC_NONCE_SIZE);
++    NX_ADD(nx.sh.server_nonce, QSAC_NONCE_SIZE);
++    NX_ADD(nx.ch.ecdh_pubkey, QSAC_ECC_PUBKEY_SIZE);
++    NX_ADD(nx.sh.ecdh_pubkey, QSAC_ECC_PUBKEY_SIZE);
++    NX_ADD(nx.ch.mlkem_pubkey, QSAC_MLKEM_PUBKEY_SIZE);
++    NX_ADD(nx.sh.mlkem_ciphertext, QSAC_MLKEM_CIPHERTEXT_SIZE);
++#undef NX_ADD
++    return qsac_sha256(nx_buf, n, h) == QSAC_OK &&
++           qsac_mldsa_sign(srv_dsa_sk, h, sizeof(h), nx.sh.mldsa_signature) == QSAC_OK;
++}
++
++enum { NX_VALID, NX_CONTROL, NX_SIG, NX_GNONCE, NX_GECDH, NX_CT, NX_DNONCE, NX_ANCHOR, NX_REPLAY, NX_REPLAY_SELF,
++       NX_FTAG, NX_FCT, NX_FIV, NX_FOTHER, NX_POINT_DEV, NX_POINT_GW = NX_POINT_DEV + 6, NX_CASES = NX_POINT_GW + 6 };
++static const char *const nx_name[] = {
++    "valid", "control_resigned", "signature_changed", "gateway_nonce_changed", "gateway_ecdh_changed",
++    "ciphertext_changed", "device_nonce_changed", "wrong_trust_anchor", "server_hello_replayed",
++    "server_hello_replayed_same_session", "finished_tag_changed", "finished_ct_changed", "finished_iv_changed",
++    "finished_other_session" };
++static const char *const nx_pt[] = { "bitflip", "zero", "all_ff", "x_eq_p", "x_eq_0_valid", "random" };
++
++/* Returns 1 when the outcome is the expected one; *st gets the status, or 999 if set-up failed. */
++static int nx_run(int c, uint32_t r, int *st)
++{
++    *st = 999;
++    if (c == NX_REPLAY || c == NX_FOTHER) {
++        if (!nx_hello() || nx_respond() != QSAC_OK || nx_process(srv_dsa_pk) != QSAC_OK) {
++            return 0;
++        }
++        nx_old_sh = nx.sh;
++        nx_old_fin = nx.fin;
++    }
++    if (!nx_hello()) {
++        return 0;
++    }
++    if (c >= NX_POINT_GW) {
++        int k = c - NX_POINT_GW;
++        nx_point(nx.ch.ecdh_pubkey, k, r);
++        *st = nx_respond();
++        return k == 4 ? *st == QSAC_OK : (*st == QSAC_ERR_HSM_FAULT && nx.s.state == QSAC_HS_STATE_FAILED);
++    }
++    if (c == NX_DNONCE) {
++        nx_flip(nx.ch.client_nonce, QSAC_NONCE_SIZE, r);
++    }
++    if (nx_respond() != QSAC_OK) {
++        return 0;
++    }
++    if (c >= NX_POINT_DEV) {
++        int k = c - NX_POINT_DEV;
++        nx_point(nx.sh.ecdh_pubkey, k, r);
++        if (!nx_resign()) {
++            return 0;
++        }
++        *st = nx_process(srv_dsa_pk);
++        return k == 4 ? *st == QSAC_OK : (*st == QSAC_ERR_HSM_FAULT && nx.c.state == QSAC_HS_STATE_FAILED);
++    }
++    switch (c) {
++    case NX_CONTROL: if (!nx_resign()) { return 0; } break;
++    case NX_SIG:     nx_flip(nx.sh.mldsa_signature, QSAC_MLDSA_SIG_SIZE, r); break;
++    case NX_GNONCE:  nx_flip(nx.sh.server_nonce, QSAC_NONCE_SIZE, r); break;
++    case NX_GECDH:   nx_flip(nx.sh.ecdh_pubkey, QSAC_ECC_PUBKEY_SIZE, r); break;
++    case NX_CT:      nx_flip(nx.sh.mlkem_ciphertext, QSAC_MLKEM_CIPHERTEXT_SIZE, r); break;
++    case NX_REPLAY:  nx.sh = nx_old_sh; break;
++    default: break;
++    }
++    *st = nx_process(c == NX_ANCHOR ? nx_other_pk : srv_dsa_pk);
++    if (c >= NX_SIG && c <= NX_REPLAY) {
++        return *st == QSAC_ERR_VERIFY_FAIL && nx.c.state == QSAC_HS_STATE_FAILED;
++    }
++    if (*st != QSAC_OK) {
++        return 0;
++    }
++    if (c == NX_REPLAY_SELF) {
++        *st = nx_process(srv_dsa_pk);
++        return *st == QSAC_ERR_INVALID_PARAM && nx.c.state == QSAC_HS_STATE_ESTABLISHED;
++    }
++    switch (c) {
++    case NX_FTAG:   nx_flip(nx.fin.tag, QSAC_AES_TAG_SIZE, r); break;
++    case NX_FCT:    nx_flip(nx.fin.encrypted_confirmation, sizeof(nx.fin.encrypted_confirmation), r); break;
++    case NX_FIV:    nx_flip(nx.fin.iv, QSAC_AES_IV_SIZE, r); break;
++    case NX_FOTHER: nx.fin = nx_old_fin; break;
++    default: break;
++    }
++    *st = nx_finish();
++    if (c >= NX_FTAG && c <= NX_FOTHER) {
++        return *st == QSAC_ERR_VERIFY_FAIL && nx.s.state == QSAC_HS_STATE_FAILED;
++    }
++    return *st == QSAC_OK && nx.s.state == QSAC_HS_STATE_ESTABLISHED && nx.c.state == QSAC_HS_STATE_ESTABLISHED &&
++           memcmp(nx.c.session_key, nx.s.session_key, 32) == 0;
++}
++
++static void phase_negative(uint32_t rounds)
++{
++    atecc608b_set_fast_io(true);
++    hal_i2c_init(400000);
++    g_qsac_keccak_impl = 0;
++    qsac_set_rng_strategy(QSAC_RNG_HYBRID_DRBG);
++    qsac_pqc_set_impl(QSAC_PQC_IMPL_COMPACT);
++    qsac_mldsa_keygen(nx_other_pk, srv_dsa_sk);
++    qsac_mldsa_keygen(srv_dsa_pk, srv_dsa_sk);
++    const atecc608b_info_t *ai = atecc608b_get_info();
++    printf("#INFO,atecc,present,%d,rev,%08lx\n", ai->present ? 1 : 0, (unsigned long)ai->revision);
++    /* Does the chip make a new key each time? (fixed output while unlocked) */
++    uint8_t k1[64], k2[64], sh[32];
++    int g1 = atecc608b_genkey_tempkey(k1), e1 = atecc608b_ecdh_tempkey(k1, sh);
++    int g2 = atecc608b_genkey_tempkey(k2), e2 = atecc608b_ecdh_tempkey(k2, sh);
++    printf("#INFO,atecc_two_keys,%s,%d,%d,%d,%d\n", memcmp(k1, k2, 64) ? "different" : "SAME", g1, e1, g2, e2);
++    uint32_t bad = 0;
++    for (int bk = 0; bk < 3; bk++) {
++        g_qsac_p256_impl = (bk == 1) ? 1 : 0;
++        g_cli_slot = (bk == 2) ? QSAC_ECC_SLOT_HW_EPHEMERAL : CLI_SLOT;
++        for (int c = 0; c < NX_CASES; c++) {
++            if (bk == 2 && c >= NX_POINT_GW) {
++                continue; /* the gateway never uses the ATECC608B */
++            }
++            uint32_t ok = 0;
++            int st = 0;
++            for (uint32_t r = 0; r < rounds; r++) {
++                ok += nx_run(c, r, &st) ? 1u : 0u;
++            }
++            int pt = c >= NX_POINT_DEV;
++            int gw = c >= NX_POINT_GW || (c >= NX_FTAG && c <= NX_FOTHER);
++            int accept = c == NX_VALID || c == NX_CONTROL || (pt && (c - NX_POINT_DEV) % 6 == 4);
++            printf("V,%s,%s,%s%s,%s,%lu,%lu,%d\n", ph_bk[bk], gw ? "gateway" : "device", pt ? "point_" : "",
++                   pt ? nx_pt[(c - NX_POINT_DEV) % 6] : nx_name[c], accept ? "accept" : "reject",
++                   (unsigned long)ok, (unsigned long)rounds, st);
++            out_flush();
++            bad += ok != rounds ? 1u : 0u;
++        }
++    }
++    printf("#INFO,negative_cases_unexpected,%lu\n", (unsigned long)bad);
++    g_cli_slot = CLI_SLOT;
++    g_qsac_p256_impl = 0;
++    qsac_pqc_set_impl(QSAC_PQC_IMPL_REF);
++    atecc608b_set_fast_io(false);
++    hal_i2c_init(QSAC_I2C_DEFAULT_BAUDRATE);
++}
+diff -ruN ./tools/benchmarks/corrected_numbers.py /home/aadithyan/github/qsac_day4_work/tools/benchmarks/corrected_numbers.py
+--- ./tools/benchmarks/corrected_numbers.py	1970-01-01 05:30:00.000000000 +0530
++++ /home/aadithyan/github/qsac_day4_work/tools/benchmarks/corrected_numbers.py	2026-12-31 22:22:12.574461881 +0530
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python3
++"""Tables, figure and macros that replace estimates with direct measurements.
++
++  corrected_numbers.py --sessions S_LOG --phases I_LOG --energy E_LOG \
++      --functions F_SUMMARY_CSV --out paper/generated
++
++Writes tab_sessions.tex (session study with the measured PQC share),
++fig_decomp.tex (device time by operation), tab_energy.tex, phase_macros.tex
++and energy_macros.tex. Quantiles are nearest-rank.
++"""
++import argparse, collections, csv, math, os, statistics as st
++HZ = 125e6
++BK = [("orig", "Orig", "Original software"), ("opt", "Opt", "Optimised software"), ("hw", "Hw", "ATECC608B")]
++LV = [("ref", "Ref", "reference"), ("compact", "Cmp", "compact"), ("compactmin", "Min", "compact-min")]
++q = lambda v, f: sorted(v)[max(1, math.ceil(f * len(v))) - 1]
++ms = lambda c: c / HZ * 1e3
++num = lambda x, d: f"{x:,.{d}f}".replace(",", "{,}")
++ap = argparse.ArgumentParser()
++for o in ("sessions", "phases", "energy", "functions", "out"): ap.add_argument("--" + o, required=True)
++a = ap.parse_args()
++lines = lambda p: (l.strip().split(",") for l in open(p, errors="replace"))
++def write(name, rows): open(os.path.join(a.out, name), "w").write("\n".join(rows) + "\n")
++
++# ---- sessions and direct timing ----
++tot, stk = collections.defaultdict(list), collections.defaultdict(list)
++for f in lines(a.sessions):
++    if f[0] == "P": assert f[6] == "1"; tot[f[1], f[2]].append(ms(int(f[4]) + int(f[5])))
++    if f[0] == "K": b, l = f[2].split("_"); stk[b, l].append(int(f[3]))
++ph = collections.defaultdict(list)
++for f in lines(a.phases):
++    if f[0] == "I": assert f[17] == "1"; ph[f[1], f[2]].append([int(x) for x in f[4:17]])
++mac = []; M = lambda n, v: mac.append(f"\\newcommand{{\\{n}}}{{{v}}}")
++rows, shares, recd, plain, bars = [], [], [], [], {}
++for b, B, bl in BK:
++    for l, L, ll in LV:
++        rec = [r for r in ph[b, l] if r[0]]; off = [r[1] + r[2] for r in ph[b, l] if not r[0]]
++        t = [r[1] + r[2] for r in rec]; pq = [r[4] + r[5] + r[7] for r in rec]
++        sh = [100 * x / y for x, y in zip(pq, t)]; s = q(sh, .5); shares.append(s)
++        recd.append(100 * (q(t, .5) / q(off, .5) - 1)); plain.append(100 * (ms(q(t, .5)) / q(tot[b, l], .5) - 1))
++        M(f"D{B}{L}Pqc", f"{s:.1f}"); M(f"D{B}{L}PqcMs", num(ms(q(pq, .5)), 1))
++        if l == "compact":  # component medians of per-session fractions
++            fr = lambda g: st.mean(100 * g(r) / (r[1] + r[2]) for r in rec)
++            bars[b] = (fr(lambda r: r[3] + r[6]), fr(lambda r: r[5]), fr(lambda r: r[4] + r[7]),
++                       fr(lambda r: r[1] + r[2] - sum(r[3:8])))
++            M(f"D{B}Other", f"{ms(q([r[1] + r[2] - sum(r[3:8]) for r in rec], .5)):.1f}")
++        v = tot[b, l]
++        rows.append(f"{bl if l == 'ref' else ''} & {ll} & {num(max(stk[b, l]), 0)} & {num(q(v, .5), 2)} & "
++                    f"{num(q(v, .25), 2)}--{num(q(v, .75), 2)} & {num(q(v, .95), 2)} & {ms(q(pq, .5)):.2f} & {s:.1f} & "
++                    f"{q(sh, .25):.1f}--{q(sh, .75):.1f} \\\\")
++    rows.append("\\addlinespace")
++write("tab_sessions.tex", rows[:-1])
++M("DN", str(len(rec))); M("DPqcMin", f"{min(shares):.1f}"); M("DPqcMax", f"{max(shares):.1f}")
++M("DRecMax", f"{max(map(abs, recd)):.1f}"); M("DPlainMax", f"{max(map(abs, plain)):.1f}")
++write("phase_macros.tex", mac)
++names = ["ECDH (both operations)", "ML-DSA-44 verify", "ML-KEM KeyGen + Decaps", "other"]
++cols = ["serC", "serA", "serB", "black!25"]
++fig = [r"\definecolor{serA}{HTML}{257de0}\definecolor{serB}{HTML}{f47230}\definecolor{serC}{HTML}{8a8a8a}",
++       r"\begin{tikzpicture}",
++       r"\begin{axis}[width=0.98\columnwidth, height=3.9cm, xbar stacked, bar width=9pt, xmin=0, xmax=100,",
++       r" symbolic y coords={hw,opt,orig}, ytick=data, yticklabels={ATECC608B,Optimised SW,Original SW},",
++       r" xlabel={Share of device processing time (\%)}, xmajorgrids, grid style={gray!25}, enlarge y limits=0.3,",
++       r" tick label style={font=\scriptsize}, label style={font=\scriptsize}, legend cell align=left,",
++       r" legend style={font=\scriptsize, at={(0.5,1.04)}, anchor=south, legend columns=2, draw=none}]"]
++for i, (n, c) in enumerate(zip(names, cols)):
++    fig += [f"\\addplot+[fill={c}, draw=white] coordinates {{" + " ".join(f"({bars[b][i]:.2f},{b})" for b in ("hw", "opt", "orig")) + "};",
++            f"\\addlegendentry{{{n}}}"]
++write("fig_decomp.tex", fig + [r"\end{axis}", r"\end{tikzpicture}"])
++
++# ---- energy ----
++S, base = collections.defaultdict(dict), []
++for p in lines(a.energy):
++    if p[0] != "E" or len(p) != 11: continue
++    us, isr, n, tt, mv, ok = map(int, p[5:]); assert ok
++    if not n: continue
++    mw = tt / n * 0.1 * mv / 1000  # 10 uV over 0.1 ohm
++    if p[4] == "sleep": base.append(mw)
++    if p[4].startswith("client"): S[p[1], p[2]].setdefault(p[3], []).append(((us - isr) / 1e6, mw, n))
++mac = []; rows = []; E = {}; T = {}; pw = []; smp = []
++for b, B, bl in BK:
++    c = []
++    for l, L, _ in LV:
++        ss = list(S[b, l].values()); assert all(len(s) == 2 for s in ss)
++        e = [sum(x[0] * x[1] for x in s) for s in ss]; t = st.mean(sum(x[0] for x in s) for s in ss)
++        E[b, l] = m = st.mean(e); T[b, l] = t; pw.append(sum(e) / len(e) / t); smp += [x[2] for s in ss for x in s]
++        ci = 2.01 * st.stdev(e) / math.sqrt(len(e))
++        M(f"En{B}{L}", f"{m:.1f}"); M(f"En{B}{L}Ci", f"{ci:.1f}")
++        c.append(f"{m:.1f}$\\pm${ci:.1f} & {q(e, .5):.1f} ({q(e, .25):.1f}--{q(e, .75):.1f}) & {m - max(base) * t:.1f}--{m - min(base) * t:.1f}")
++    for (l, L, ll), x in zip(LV, c): rows.append(f"{bl if l == 'ref' else ''} & {ll} & {x} \\\\")
++    rows.append("\\addlinespace")
++    M(f"En{B}MinExtraPct", f"{100 * (E[b, 'compactmin'] / E[b, 'compact'] - 1):.1f}"); M(f"En{B}MinExtraMj", f"{E[b, 'compactmin'] - E[b, 'compact']:.1f}")
++write("tab_energy.tex", rows[:-1])
++M("EnN", str(len(e))); M("EnPowMin", f"{min(pw):.0f}"); M("EnPowMax", f"{max(pw):.0f}")
++M("EnSleepMin", f"{min(base):.0f}"); M("EnSleepMax", f"{max(base):.0f}"); M("EnSampMin", str(min(smp)))
++r = lambda x, y, d=2: f"{E[x, 'compact'] / E[y, 'compact']:.{d}f}"
++M("EnFacOrigOpt", r("orig", "opt", 1)); M("EnFacOrigHw", r("orig", "hw", 1)); M("EnFacOptHw", r("opt", "hw"))
++fn = {(x["function"], x["variant"]): float(x["energy_mJ"]) for x in csv.DictReader(open(a.functions))}
++pqc = fn["mlkem512_keygen", "ref"] + fn["mlkem512_decaps", "ref"] + fn["mldsa44_verify", "ref"]
++rest = pqc + fn["sha256_transcript", "software"] + fn["hkdf_sha256", "software"] + fn["aes256gcm_encrypt_32B", "software"] + 2 * fn["random_32B", "drbg"]
++gaps = []
++for (b, B, _), v in zip(BK, ("original", "optimised", "atecc608b")):
++    ec = fn["ecdh_keygen", v] + fn["ecdh_shared", v]; gaps.append(100 * (1 - (ec + rest) / E[b, "ref"]))
++    M(f"EnFn{B}EcdhPct", f"{100 * ec / (ec + rest):.0f}")
++M("EnFnGapMin", f"{min(gaps):.0f}"); M("EnFnGapMax", f"{max(gaps):.0f}"); M("EnFnPqcRef", f"{pqc:.1f}")
++write("energy_macros.tex", mac)
++print("gaps", [round(g, 1) for g in gaps], "samples min", min(smp))

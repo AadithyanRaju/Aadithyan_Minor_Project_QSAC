@@ -18,3 +18,5 @@ __pycache__/
 tools/*/*.json
 tools/*/*.md
 !tools/security/README.md
+
+docs/paper_drafts
